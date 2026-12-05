@@ -317,3 +317,83 @@ async def generate_quiz_endpoint(payload: QuizRequestModel):
         "chapters": selected,
         "questions": questions,
     }
+
+# === NET_AI_QUIZ_CLEAN_400_V2 ===
+from typing import Any, List, Optional
+from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+import re as _re
+
+class _QuizPayloadV2(BaseModel):
+    chapters: Optional[List[Any]] = None
+    chapters_mode: Optional[str] = None
+    num_questions: int = 5
+    difficulty: str = "Medium"
+    question_type: str = "MCQ"
+
+def _parse_chapters_v2(raw_chapters: Optional[List[Any]], max_ch: int = 6) -> List[int]:
+    if not raw_chapters:
+        return []
+    result: List[int] = []
+    for item in raw_chapters:
+        if isinstance(item, bool):
+            raise ValueError(f"Invalid chapter '{item}'. Please specify a chapter number between 1 and {max_ch}.")
+        if isinstance(item, int):
+            ch = item
+        elif isinstance(item, str):
+            cleaned = item.strip()
+            m = _re.fullmatch(r"(?:chapter|ch|شابتر)?\s*0*(\d+)", cleaned, flags=_re.I)
+            if not m:
+                raise ValueError(f"Invalid chapter '{item}'. Please specify a chapter number between 1 and {max_ch}.")
+            ch = int(m.group(1))
+        else:
+            raise ValueError(f"Invalid chapter '{item}'. Please specify a chapter number between 1 and {max_ch}.")
+        if ch < 1 or ch > max_ch:
+            raise ValueError(f"Chapter {ch} is out of range. Please choose a chapter between 1 and {max_ch}.")
+        if ch not in result:
+            result.append(ch)
+    return result
+
+def _build_questions_v2(chs: List[int], num_q: int, diff: str, qtype: str) -> List[dict]:
+    pool = chs if chs else [1, 2, 3, 4, 5, 6]
+    total = max(1, min(int(num_q or 5), 30))
+    d_norm = (diff or "Medium").strip().lower()
+    t_norm = (qtype or "MCQ").strip().lower()
+    items = []
+    for i in range(total):
+        c = pool[i % len(pool)]
+        q = {
+            "id": i + 1,
+            "chapter": f"Chapter {c}",
+            "chapter_number": c,
+            "type": t_norm,
+            "difficulty": d_norm,
+            "question": f"[Chapter {c} - {d_norm.title()}] Question #{i + 1} for chapter(s) {pool}.",
+        }
+        if t_norm in ("mcq", "mcq & solve", "mcq_and_solve"):
+            q["options"] = [f"Option A (Ch {c})", f"Option B (Ch {c})", f"Option C (Ch {c})", f"Option D (Ch {c})"]
+            q["answer"] = f"Option A (Ch {c})"
+        if t_norm in ("solve", "mcq & solve", "mcq_and_solve"):
+            q["solution_hint"] = f"Use Chapter {c} concepts and steps."
+        items.append(q)
+    return items
+
+@app.post("/quiz")
+async def quiz_endpoint_v2(payload: _QuizPayloadV2):
+    try:
+        selected = _parse_chapters_v2(payload.chapters, max_ch=6)
+        mode = (payload.chapters_mode or ("select" if selected else "all")).lower()
+        if mode == "select" and not selected:
+            return JSONResponse(status_code=400, content={"detail": "Please specify a chapter number between 1 and 6."})
+    except ValueError as err:
+        return JSONResponse(status_code=400, content={"detail": str(err)})
+
+    qs = _build_questions_v2(selected, payload.num_questions, payload.difficulty, payload.question_type)
+    return {
+        "count": len(qs),
+        "difficulty": (payload.difficulty or "Medium").strip().lower(),
+        "question_type": (payload.question_type or "MCQ").strip().lower(),
+        "chapters_mode": mode,
+        "chapters": selected,
+        "questions": qs,
+    }
