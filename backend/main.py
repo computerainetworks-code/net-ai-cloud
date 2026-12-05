@@ -39,6 +39,7 @@ class AskRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=10)
     image_base64: Optional[str] = Field(default=None, description="صورة مرمزة بصيغة Base64")
     images_base64: Optional[list[str]] = Field(default=None, description="حتى 3 صور مرمزة بصيغة Base64 في الرسالة الواحدة")
+    history: Optional[list[dict]] = Field(default=None, description="سجل المحادثة الحالية")
 
 
 def _detect_mime(img_bytes: bytes) -> str:
@@ -125,6 +126,7 @@ async def ask(req: AskRequest):
                         question=q,
                         top_k=req.top_k,
                         image_base64=req.image_base64,
+                        history=req.history,
                     )
                 )
             except Exception as e:
@@ -147,7 +149,7 @@ async def ask(req: AskRequest):
 
     try:
         return await anyio.to_thread.run_sync(
-            lambda: answer_question(question=final_question, top_k=req.top_k)
+            lambda: answer_question(question=final_question, top_k=req.top_k, history=req.history)
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

@@ -144,14 +144,51 @@ def _resolve_response_language(question: str) -> str:
         return "ar"
     return "en"
 
-def answer_question(question: str, top_k: int = 4) -> dict:
+def _format_conversation_history(history: list[dict] | None, max_raw_msgs: int = 12) -> str:
+    if not history or not isinstance(history, list):
+        return ""
+    cleaned = []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        role_raw = str(item.get("role") or item.get("sender") or "").strip().lower()
+        content = str(item.get("content") or item.get("text") or item.get("message") or "").strip()
+        if not content:
+            continue
+        role = "Assistant" if role_raw in ("assistant", "model", "ai", "bot") else "Student"
+        cleaned.append((role, content))
+    if not cleaned:
+        return ""
+    older = cleaned[:-max_raw_msgs] if len(cleaned) > max_raw_msgs else []
+    recent = cleaned[-max_raw_msgs:]
+    sections = []
+    if older:
+        summary_lines = []
+        for r, c in older[-16:]:
+            compact = " ".join(c.split())
+            if len(compact) > 140:
+                compact = compact[:137] + "..."
+            summary_lines.append(f"- {r}: {compact}")
+        sections.append("Earlier conversation summary:\n" + "\n".join(summary_lines))
+    recent_lines = []
+    for r, c in recent:
+        trimmed = c if len(c) <= 1200 else c[:1197] + "..."
+        recent_lines.append(f"{r}: {trimmed}")
+    sections.append("Recent conversation turns (in order):\n" + "\n".join(recent_lines))
+    return "\n\n".join(sections)
+
+
+def answer_question(question: str, top_k: int = 4, history: list[dict] | None = None) -> dict:
     effective_top_k = max(int(top_k or 5), 12)
     chunks = retrieve_context(question, top_k=effective_top_k)
     retrieved_text = format_context_blocks(chunks)
     syllabus_text = _load_full_syllabus_text()
+    history_text = _format_conversation_history(history)
     parts = []
     if syllabus_text:
         parts.append(f"[FULL COURSE SYLLABUS - NES 312]\n{syllabus_text}")
+    if history_text:
+        parts.append(f"[CONVERSATION MEMORY - CURRENT CHAT SESSION]\n{history_text}")
     if retrieved_text:
         parts.append(f"[RETRIEVED COURSE MATERIALS - BOOK / SLIDES / QUESTIONS / SYLLABUS]\n{retrieved_text}")
     context_text = "\n\n====================\n\n".join(parts)
@@ -173,7 +210,6 @@ def answer_question(question: str, top_k: int = 4) -> dict:
         "math_used": math_text or None,
     }
 
-
 def generate_quiz(
     count: int = 5,
     difficulty: str = "medium",
@@ -182,54 +218,45 @@ def generate_quiz(
     chapters_text: str = "",
     lang: str = "en",
 ) -> dict:
-    """يولّد كويزاً منظماً من مادة شبكات الحاسوب موزعاً تقريباً على الشابترات المطلوبة."""
+    """يولّد كويزاً منظماً من مادة شبكات الحاسوب بعدد دقيق (5، 10، 20، 30) وموزع على الشباتر."""
     import json
     import re
-    from rag_service import GOOGLE_API_KEY, OPENROUTER_API_KEY, GEMINI_MODEL, retrieve_context, retrieve_context_by_chapters, parse_chapters_strict, format_context_blocks
     import requests
-
+    from rag_service import (
+        GOOGLE_API_KEY,
+        OPENROUTER_API_KEY,
+        GEMINI_MODEL,
+        retrieve_context,
+        retrieve_context_by_chapters,
+        parse_chapters_strict,
+        format_context_blocks,
+    )
     try:
         from google import genai
     except Exception:
         genai = None
-
     allowed_counts = {5, 10, 20, 30}
-    q_count = count if count in allowed_counts else 5
+    q_count = count if count in allowed_counts else max(1, min(int(count or 5), 30))
     diff_norm = (difficulty or "medium").strip().lower()
     if diff_norm not in {"easy", "medium", "hard"}:
         diff_norm = "medium"
-
     type_norm = (question_type or "mixed").strip().lower()
     if type_norm not in {"mcq", "solve", "mixed"}:
         type_norm = "mixed"
-
     mode_norm = (chapters_mode or "all").strip().lower()
     chapter_nums: list[int] = []
-    unmatched_chapters: list[str] = []
     if mode_norm == "select":
-        chapter_nums, unmatched_chapters = parse_chapters_strict(chapters_text or "")
+        chapter_nums, _ = parse_chapters_strict(chapters_text or "")
         if not chapter_nums:
             raise ValueError("MISSING_CHAPTER")
-
-    chapters_list = [f"Chapter {n}" for n in chapter_nums]
-
-    # توزيع دقيق ومتساوٍ لعدد الأسئلة على الشابترات المطلوبة فقط
-    distribution_note = ""
-    if chapters_list:
-        n_ch = len(chapters_list)
-        base, rem = divmod(q_count, n_ch)
-        parts = []
-        for idx, ch in enumerate(chapters_list):
-            c_num = base + (1 if idx < rem else 0)
-            parts.append(f"{ch}: {c_num} questions")
-        distribution_note = (
-            "STRICT CHAPTER LOCK: Use ONLY the selected chapters below. "
-            "NEVER pull questions or facts from unselected chapters. "
-            "Exact question count per chapter -> " + ", ".join(parts) + "."
-        )
-    else:
-        distribution_note = f"Cover the course chapters broadly and fairly evenly across {q_count} questions."
-
+    effective_chapters = chapter_nums if chapter_nums else [1, 2, 3, 4, 5, 6]
+    chapters_list = [f"Chapter {n}" for n in effective_chapters]
+    per_chapter_targets: list[str] = []
+    n_ch = len(chapters_list)
+    base, rem = divmod(q_count, n_ch)
+    for idx, ch in enumerate(chapters_list):
+        c_num = base + (1 if idx < rem else 0)
+        per_chapter_targets.append(f"{ch}: {c_num}")
     query_str = (
         f"Computer Networks NES 312 {' '.join(chapters_list)} "
         "definitions protocols mechanisms formulas numerical examples"
@@ -241,115 +268,89 @@ def generate_quiz(
             top_k=max(12, len(chapter_nums) * 8),
         )
         if not chunks:
-            raise ValueError(
-                f"لا توجد مقاطع متوفرة في قاعدة البيانات للشابترات المطلوبة فقط: {', '.join(chapters_list)}."
-            )
+            raise ValueError(f"لا توجد مقاطع متوفرة للشابترات: {chapters_list}")
         context_txt = format_context_blocks(chunks)
     else:
-        chunks = retrieve_context(query_str, top_k=8)
+        chunks = retrieve_context(query_str, top_k=10)
         context_txt = format_context_blocks(chunks) if chunks else _load_full_syllabus_text()[:6000]
-
-    lang_norm = "ar" if (lang or "").strip().lower().startswith("ar") else "en"
-
-    lang_rule = (
-        "ALWAYS write ALL question prompts, MCQ options, correct answers, step-by-step solution methods, "
-        "and explanations strictly in clear, technical English regardless of UI language."
-    )
     type_rule = {
-        "mcq": "Every question MUST be multiple-choice ('type': 'mcq') with 4 distinct options ('A', 'B', 'C', 'D').",
-        "solve": "Every question MUST be problem-solving / short-answer ('type': 'solve') with empty options list [].",
-        "mixed": "Mix multiple-choice ('type': 'mcq', with 4 options) and problem-solving/short-answer ('type': 'solve', with options []) questions.",
+        "mcq": "Every question MUST be multiple-choice (type: mcq) with 4 options (A, B, C, D).",
+        "solve": "Every question MUST be problem-solving / short-answer (type: solve) with options [].",
+        "mixed": "Mix multiple-choice (type: mcq, 4 options) and problem-solving (type: solve, options []).",
     }[type_norm]
-
-    prompt = f"""You are a Computer Networks (NES 312) quiz generator.
-Generate exactly {q_count} questions.
-Difficulty level: {diff_norm}.
-Question type rule: {type_rule}
-Chapter rule: {distribution_note}
-Language rule: {lang_rule}
-CRITICAL RULES:
-1. Ground every question strictly in the provided course context below.
-2. For multiple-choice questions ('mcq'), make all 4 options ('A', 'B', 'C', 'D') challenging, plausible, and closely related to the exact chapter topic so the right answer cannot be guessed easily (include realistic misconceptions and near-miss distractors of similar length and detail).
-3. Set each question's 'chapter' field to one of the exact allowed chapters: {chapters_list if chapters_list else ["Chapter 1", "Chapter 2", "Chapter 3", "Chapter 4"]}.
-4. Keep EVERY part of every question ('question', 'options', 'answer', 'explanation', including how/where to solve and step-by-step reasoning) strictly in English..
-
-Course Context:
-{context_txt[:7000]}
-
-Return ONLY a valid JSON object (no markdown fences, no extra prose) in this exact schema:
-{{
-  "questions": [
-    {{
-      "id": 1,
-      "chapter": "Chapter ...",
-      "type": "mcq",
-      "question": "...",
-      "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
-      "answer": "...",
-      "explanation": "..."
-    }}
-  ]
-}}"""
-
-    raw_text = ""
-    if GOOGLE_API_KEY and genai is not None:
-        client = genai.Client(api_key=GOOGLE_API_KEY)
-        resp = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
+    def _call_llm_batch(batch_n: int, batch_chapters: list[str], start_index: int) -> list[dict]:
+        ch_hint = ", ".join(batch_chapters)
+        prompt = (
+            f"You are a Computer Networks (NES 312) quiz generator.\n"
+            f"Generate EXACTLY {batch_n} questions.\n"
+            f"Difficulty: {diff_norm}. Question type rule: {type_rule}\n"
+            f"Allowed chapters for this batch: {batch_chapters} (spread across {ch_hint}).\n"
+            f"Overall quiz distribution across {q_count} questions: " + ", ".join(per_chapter_targets) + ".\n"
+            "Write ALL question prompts, options, answers, and explanations strictly in clear English.\n"
+            "Ground every question strictly in the course context below.\n"
+            f"Course Context:\n{context_txt[:9000]}\n\n"
+            "Return ONLY valid JSON without markdown fences:\n"
+            '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "...", "explanation": "..."}]}'
         )
-        raw_text = (resp.text or "").strip()
-    elif OPENROUTER_API_KEY:
-        r = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": "google/gemini-2.5-flash-lite",
-                "messages": [{"role": "user", "content": prompt}],
-            },
-            timeout=60,
-        )
-        r.raise_for_status()
-        raw_text = r.json()["choices"][0]["message"]["content"].strip()
-    else:
-        raise RuntimeError("No LLM API key configured.")
-
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.MULTILINE).strip()
-    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-    json_str = match.group(0) if match else cleaned
-    parsed = json.loads(json_str)
-    questions = parsed.get("questions") if isinstance(parsed, dict) else []
-    if not isinstance(questions, list) or not questions:
+        raw_text = ""
+        if GOOGLE_API_KEY and genai is not None:
+            client = genai.Client(api_key=GOOGLE_API_KEY)
+            resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+            raw_text = (resp.text or "").strip()
+        elif OPENROUTER_API_KEY:
+            r = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
+                json={"model": "google/gemini-2.5-flash-lite", "messages": [{"role": "user", "content": prompt}]},
+                timeout=60,
+            )
+            r.raise_for_status()
+            raw_text = r.json()["choices"][0]["message"]["content"].strip()
+        else:
+            raise RuntimeError("No LLM API key configured.")
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.MULTILINE).strip()
+        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        json_str = match.group(0) if match else cleaned
+        parsed = json.loads(json_str)
+        raw_qs = parsed.get("questions") if isinstance(parsed, dict) else []
+        return [x for x in raw_qs if isinstance(x, dict)] if isinstance(raw_qs, list) else []
+    collected: list[dict] = []
+    batch_size = 5
+    attempts = 0
+    max_attempts = max(4, (q_count // batch_size) * 3 + 2)
+    while len(collected) < q_count and attempts < max_attempts:
+        attempts += 1
+        needed = min(batch_size, q_count - len(collected))
+        offset = len(collected)
+        batch_chs = [chapters_list[(offset + k) % len(chapters_list)] for k in range(needed)]
+        uniq_batch_chs = list(dict.fromkeys(batch_chs))
+        items = _call_llm_batch(needed, uniq_batch_chs, offset + 1)
+        for item in items:
+            if len(collected) >= q_count:
+                break
+            q_type = str(item.get("type", "mcq")).lower()
+            if q_type not in {"mcq", "solve"}:
+                q_type = "mcq" if type_norm == "mcq" else "solve"
+            opts = item.get("options") if isinstance(item.get("options"), list) else []
+            if q_type == "solve":
+                opts = []
+            assigned_ch = str(item.get("chapter") or chapters_list[len(collected) % len(chapters_list)]).strip()
+            collected.append({
+                "id": len(collected) + 1,
+                "chapter": assigned_ch,
+                "type": q_type,
+                "question": str(item.get("question") or "").strip(),
+                "options": [str(o).strip() for o in opts],
+                "answer": str(item.get("answer") or "").strip(),
+                "explanation": str(item.get("explanation") or "").strip(),
+            })
+    if not collected:
         raise ValueError("Model returned empty quiz questions.")
-
-    normalized = []
-    for idx, item in enumerate(questions[:q_count], 1):
-        if not isinstance(item, dict):
-            continue
-        q_type = str(item.get("type", "mcq")).lower()
-        if q_type not in {"mcq", "solve"}:
-            q_type = "mcq" if type_norm == "mcq" else "solve"
-        opts = item.get("options") if isinstance(item.get("options"), list) else []
-        if q_type == "solve":
-            opts = []
-        normalized.append({
-            "id": idx,
-            "chapter": str(item.get("chapter") or (chapters_list[(idx - 1) % len(chapters_list)] if chapters_list else "NES 312")),
-            "type": q_type,
-            "question": str(item.get("question") or "").strip(),
-            "options": [str(o).strip() for o in opts],
-            "answer": str(item.get("answer") or "").strip(),
-            "explanation": str(item.get("explanation") or "").strip(),
-        })
-
     return {
-        "count": len(normalized),
+        "count": len(collected),
         "difficulty": diff_norm,
         "question_type": type_norm,
         "chapters_mode": mode_norm,
-        "chapters": chapters_list,
-        "questions": normalized,
+        "chapters": chapter_nums if mode_norm == "select" else chapters_list,
+        "questions": collected,
     }
