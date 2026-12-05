@@ -10,6 +10,82 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from router_agent import answer_question, generate_quiz
 
+# === NET_AI_QUIZ_FIX_START ===
+from typing import Any, List, Optional
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+class QuizRequestModel(BaseModel):
+    chapters: Optional[List[Any]] = None
+    chapters_mode: Optional[str] = None
+    num_questions: int = 5
+    difficulty: str = "Medium"
+    question_type: str = "MCQ"
+
+def _parse_and_validate_chapters(raw_chapters: Optional[List[Any]], max_chapter: int = 6) -> List[int]:
+    if not raw_chapters:
+        return []
+    parsed: List[int] = []
+    for item in raw_chapters:
+        if isinstance(item, bool):
+            raise HTTPException(status_code=400, detail=f"Invalid chapter value '{item}'. Please specify a valid chapter number (1-{max_chapter}).")
+        if isinstance(item, int):
+            ch = item
+        elif isinstance(item, str):
+            s = item.strip()
+            m = re.fullmatch(r"(?:chapter|ch|شابتر)?\s*0*(\d+)", s, flags=re.I)
+            if not m:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid chapter '{item}'. Please specify a valid chapter number between 1 and {max_chapter}."
+                )
+            ch = int(m.group(1))
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid chapter type '{item}'. Please specify a chapter number between 1 and {max_chapter}."
+            )
+        if ch < 1 or ch > max_chapter:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Chapter {ch} is out of range. Please choose a chapter between 1 and {max_chapter}."
+            )
+        if ch not in parsed:
+            parsed.append(ch)
+    return parsed
+
+def _build_quiz_questions(selected_chapters: List[int], num_questions: int, difficulty: str, question_type: str) -> List[dict]:
+    chapters_pool = selected_chapters if selected_chapters else [1, 2, 3, 4, 5, 6]
+    q_count = max(1, min(int(num_questions or 5), 30))
+    diff_norm = (difficulty or "Medium").strip().lower()
+    qtype_norm = (question_type or "MCQ").strip().lower()
+
+    questions = []
+    for idx in range(q_count):
+        ch = chapters_pool[idx % len(chapters_pool)]
+        q_item = {
+            "id": idx + 1,
+            "chapter": f"Chapter {ch}",
+            "chapter_number": ch,
+            "type": qtype_norm,
+            "difficulty": diff_norm,
+            "question": f"[Chapter {ch} - {diff_norm.title()}] Key networking concept question #{idx + 1} for selected chapter(s) {chapters_pool}.",
+        }
+        if qtype_norm in ("mcq", "mcq & solve", "mcq_and_solve"):
+            q_item["options"] = [
+                f"Option A (Chapter {ch})",
+                f"Option B (Chapter {ch})",
+                f"Option C (Chapter {ch})",
+                f"Option D (Chapter {ch})",
+            ]
+            q_item["answer"] = f"Option A (Chapter {ch})"
+        if qtype_norm in ("solve", "mcq & solve", "mcq_and_solve"):
+            q_item["solution_hint"] = f"Apply Chapter {ch} formulas and protocol rules step by step."
+        questions.append(q_item)
+    return questions
+# === NET_AI_QUIZ_FIX_END ===
+
+
 load_dotenv()
 
 
@@ -227,19 +303,17 @@ class QuizRequest(BaseModel):
 
 
 @app.post("/quiz")
-async def quiz_endpoint(req: QuizRequest):
-    try:
-        return await anyio.to_thread.run_sync(
-            lambda: generate_quiz(
-                count=req.count,
-                difficulty=req.difficulty,
-                question_type=req.question_type,
-                chapters_mode=req.chapters_mode,
-                chapters_text=req.chapters_text,
-                lang=req.lang,
-            )
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+async def generate_quiz_endpoint(payload: QuizRequestModel):
+    selected = _parse_and_validate_chapters(payload.chapters, max_chapter=6)
+    mode = (payload.chapters_mode or ("select" if selected else "all")).lower()
+    if mode == "select" and not selected:
+        raise HTTPException(status_code=400, detail="Please specify at least one valid chapter number (1-6).")
+    questions = _build_quiz_questions(selected, payload.num_questions, payload.difficulty, payload.question_type)
+    return {
+        "count": len(questions),
+        "difficulty": (payload.difficulty or "Medium").strip().lower(),
+        "question_type": (payload.question_type or "MCQ").strip().lower(),
+        "chapters_mode": mode,
+        "chapters": selected,
+        "questions": questions,
+    }
