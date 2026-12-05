@@ -227,11 +227,12 @@ class QuizRequest(BaseModel):
     chapters_text: str = Field(default="", description="e.g. Chapter 1, Chapter 2")
     lang: str = Field(default="en", description="ar or en")
 
-# === NET_AI_QUIZ_SINGLE_HANDLER ===
+# === NET_AI_QUIZ_REAL_RAG_HANDLER ===
 from typing import Any, List, Optional
 from pydantic import BaseModel
 from fastapi.responses import JSONResponse
 import re as _re
+import anyio as _anyio
 
 class _QuizInput(BaseModel):
     chapters: Optional[List[Any]] = None
@@ -239,6 +240,7 @@ class _QuizInput(BaseModel):
     num_questions: int = 5
     difficulty: str = "Medium"
     question_type: str = "MCQ"
+    lang: str = "en"
 
 def _parse_quiz_chapters(raw: Optional[List[Any]], max_ch: int = 6) -> List[int]:
     if not raw:
@@ -263,46 +265,74 @@ def _parse_quiz_chapters(raw: Optional[List[Any]], max_ch: int = 6) -> List[int]
             out.append(ch)
     return out
 
-def _make_quiz_questions(chs: List[int], num_q: int, diff: str, qtype: str) -> List[dict]:
-    pool = chs if chs else [1, 2, 3, 4, 5, 6]
-    total = max(1, min(int(num_q or 5), 30))
-    d_norm = (diff or "Medium").strip().lower()
-    t_norm = (qtype or "MCQ").strip().lower()
-    qs = []
-    for i in range(total):
-        c = pool[i % len(pool)]
-        q = {
-            "id": i + 1,
-            "chapter": f"Chapter {c}",
-            "chapter_number": c,
-            "type": t_norm,
-            "difficulty": d_norm,
-            "question": f"[Chapter {c} - {d_norm.title()}] Question #{i + 1} for chapter(s) {pool}.",
-        }
-        if t_norm in ("mcq", "mcq & solve", "mcq_and_solve"):
-            q["options"] = [f"Option A (Ch {c})", f"Option B (Ch {c})", f"Option C (Ch {c})", f"Option D (Ch {c})"]
-            q["answer"] = f"Option A (Ch {c})"
-        if t_norm in ("solve", "mcq & solve", "mcq_and_solve"):
-            q["solution_hint"] = f"Use Chapter {c} concepts and steps."
-        qs.append(q)
-    return qs
+def _normalize_qtype_for_router(qtype: str) -> str:
+    t = (qtype or "mcq").strip().lower()
+    if t in ("mcq & solve", "mcq_and_solve", "both", "mixed"):
+        return "mixed"
+    if t in ("solve", "problem", "problems"):
+        return "solve"
+    return "mcq"
 
 @app.post("/quiz")
-async def post_quiz_single(payload: _QuizInput):
+async def post_quiz_real(payload: _QuizInput):
     try:
         selected = _parse_quiz_chapters(payload.chapters, max_ch=6)
-        mode = (payload.chapters_mode or ("select" if selected else "all")).lower()
+        mode = (payload.chapters_mode or ("select" if selected else "all")).strip().lower()
         if mode == "select" and not selected:
             return JSONResponse(status_code=400, content={"detail": "Please specify a chapter number between 1 and 6."})
     except ValueError as e:
         return JSONResponse(status_code=400, content={"detail": str(e)})
 
-    qs = _make_quiz_questions(selected, payload.num_questions, payload.difficulty, payload.question_type)
-    return {
-        "count": len(qs),
-        "difficulty": (payload.difficulty or "Medium").strip().lower(),
-        "question_type": (payload.question_type or "MCQ").strip().lower(),
-        "chapters_mode": mode,
-        "chapters": selected,
-        "questions": qs,
-    }
+    q_count = int(payload.num_questions or 5)
+    if q_count not in (5, 10, 20, 30):
+        q_count = max(1, min(q_count, 30))
+
+    diff_norm = (payload.difficulty or "medium").strip().lower()
+    if diff_norm not in ("easy", "medium", "hard"):
+        diff_norm = "medium"
+
+    type_for_router = _normalize_qtype_for_router(payload.question_type)
+    chapters_text = ", ".join(f"Chapter {c}" for c in selected)
+
+    try:
+        result = await _anyio.to_thread.run_sync(
+            lambda: generate_quiz(
+                count=q_count,
+                difficulty=diff_norm,
+                question_type=type_for_router,
+                chapters_mode="select" if selected else "all",
+                chapters_text=chapters_text,
+                lang=payload.lang or "en",
+            )
+        )
+        # تأكد من وجود نص واضح للإجابة والشرح في كل سؤال
+        fixed_qs = []
+        for idx, q in enumerate(result.get("questions") or [], 1):
+            if not isinstance(q, dict):
+                continue
+            ans = str(q.get("answer") or "").strip()
+            exp = str(q.get("explanation") or "").strip()
+            combined_ans = ans
+            if exp and exp.lower() not in ans.lower():
+                combined_ans = f"{ans}
+
+Explanation: {exp}" if ans else f"Explanation: {exp}"
+            q_copy = dict(q)
+            q_copy["id"] = idx
+            q_copy["answer"] = combined_ans or "Refer to the NES 312 chapter material for the full derivation."
+            q_copy["explanation"] = exp or combined_ans
+            fixed_qs.append(q_copy)
+
+        return {
+            "count": len(fixed_qs),
+            "difficulty": diff_norm,
+            "question_type": (payload.question_type or "mcq").strip().lower(),
+            "chapters_mode": "select" if selected else "all",
+            "chapters": selected,
+            "questions": fixed_qs,
+        }
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Quiz generation error: {e}"},
+        )
