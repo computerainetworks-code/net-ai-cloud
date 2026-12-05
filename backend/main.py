@@ -312,11 +312,10 @@ async def post_quiz_real(payload: _QuizInput):
                 continue
             ans = str(q.get("answer") or "").strip()
             exp = str(q.get("explanation") or "").strip()
-            combined_ans = ans
             if exp and exp.lower() not in ans.lower():
-                combined_ans = f"{ans}
-
-Explanation: {exp}" if ans else f"Explanation: {exp}"
+                combined_ans = f"{ans}\n\nExplanation: {exp}" if ans else f"Explanation: {exp}"
+            else:
+                combined_ans = ans
             q_copy = dict(q)
             q_copy["id"] = idx
             q_copy["answer"] = combined_ans or "Refer to the NES 312 chapter material for the full derivation."
