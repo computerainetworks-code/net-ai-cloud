@@ -1,0 +1,12 @@
+.env
+*.env
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.bak
+*.before_clean

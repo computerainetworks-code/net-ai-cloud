@@ -1,0 +1,134 @@
+--- Syllabus Page 1 ---
+Jordan University of Science & Technology
+Faculty of Computer & Information Technology
+Year: 2025/2026 Department of Network Engineering and Security 1st Semester, 2026-2027
+Course Information
+Course Title Fundamentals of Computer Networks
+Course Number NES312
+Course 
+Designation
+Required
+Credits 3 Hours
+Prerequisites NES 301: Probability and Queuing Theory
+NES 311: Data Communication
+Course Website 1-http://elearning.just.edu.jo  ;   https://learn.ejust.org/  
+Coordinator Dr. ALRousan
+Instructors Dr. Mohammad Al-Rousan 
+E-mail (alrousan@just.edu.jo)             (
+Office Location E3L2
+Office Phone +962-2-720100 Ext. 
+Office Hours See Univ. system
+Assistants TBD
+Catalog Description
+This course explains the fundamentals of TCP/IP layers. It covers Network architectures, Application layer 
+protocols: HTTP, Transmission layer protocols: TCP and UDP, Network Layer services: routing (Data and 
+Control Planes), IPV4 and IPV6, NAT, SDN, Data link layer services:  Multiple access Control Protocols, 
+VLAN, MPLS.
+Text Book
+Title Computer Networks: A Top-Down Approach Featuring the Internet
+Author(s) James F. Kurose and Keith W. Ross
+Publisher Pearson / Addison Wesley.
+Edition / Year 8th, 2017 Ed, and  8th   Edition, 2024)
+Book Website http://www.aw-bc.com/kurose_ross/
+References Data Communications and Networking, Behrouz A. Forouzan,
+McGraw-Hill, 20. 5th  Edition.
+Assessment Policy
+Assessment Date Weight
+First  Exam During the 4rd to 6tth  week;  as announced by University 20%
+Second  Exam During the 10th  to 12of th  week;  as announced by University 20%
+Assignments End of each chapter 5%
+Course project Due to 31/12/2026 10%
+micro-credentials 
+certificate
+Networking Basics, by CISCO
+https://www.netacad.com/courses/networking-basics?courseLang=en-US
+5%
+Final Exam As announced by University 40%
+Total 100%
+Course Objectives Weight
+This course is designed to help students: 
+1. Understand the Internet architecture, components, services, and measures of performance. 15%
+2. Understand  the  application-layer  concepts,  protocols,  transport-layer  interfaces,  and 
+network applications
+20%
+3. Understand the transport-layer concepts and the principles of Reliable Data Transfer 25%
+
+--- Syllabus Page 2 ---
+Learning Outcomes
+By the end of this course, the student should be able to: Program
+Student 
+Outcomes
+(SO1 ), [L7K1]
+1. Use the basic computer networking terminology to describe the different components, 
+services, and applications provided of the Internet. (SO1), [L7K1]
+2. Understand the design roles of the major components of the computer networks and the 
+Internet such as the host, router, network application, protocol, and network services.
+(SO1), [L7K1]
+3. Understand the operation of the major Internet protocols such as the HTTP, DHCP, TCP, 
+UDP, and IP,
+(SO1), [L7K1]
+4. Calculate the major network measure of performance metrics such as packet delay, link 
+utilization, and throughput.
+(SO1), [L7K1]
+5. Understand the main principles of reliable data transfer and the algorithms used, and 
+how the TCP, for example, employs such principles to provide reliable data transfer 
+service.
+(SO1), [L7K1]
+6. Differentiate between internetworking devices and their functions such switches and 
+routers.
+(SO1), [L7K1]
+7. Differentiate between the virtual-circuit networks and the datagram networks and 
+describe the operation principles of each.
+(SO1), [L7K1]
+8. Differentiate between the multiple-access techniques and protocols, the principle of 
+operation for each, and the advantages and disadvantages of each.
+(SO1), [L7K1]
+9. Understand the operation of the IP protocol and how the hierarchical assignment of IP 
+addresses facilitates the routing of the packets across the network
+(SO1), [L7K1]
+Course Content
+Week Topics Chapter(s) in Text
+1, 2, 3  Introduction to computer networks and the Internet 1
+4, 5, 6  The application-layer concepts, services, and protocols. 2
+7, 8, 9  The transport-layer concepts, services, and protocols 3
+10, 11  The network-layer: concepts and services, SDN 4
+12, 13  The network-layer:   routing algorithms 5
+14, 15  The data link-layer concepts, services, and protocols, MPLS 6
+16  Final Exams
+Essential Notes
+Exams  May include: Definitions, True/False, Multiple-Choice, Analysis and Descriptive 
+formats.
+ Use only your own tools: calculator, pens and ruler 
+ Instructions on the first page of the exam are quite important.
+ Not abiding by the rules is a reason for dismissal from the exam.
+4. Understand the network-layer concepts and the routing principles and algorithms 25%
+5. Understand the data link-layer concepts, protocols, and multiple-access techniques. 15%
+Teaching & Learning Methods
+ Class lectures, lecture notes assignments, and quizzes are designed to achieve the course objectives.
+ Students are expected to read the material as detailed in the text, complete the assignments on time and  
+participate in class.
+ Course web page is an essential part of the course.
+
+--- Syllabus Page 3 ---
+Additional Notes
+Makeups  Makeup exam should not be given unless there is a valid excuse.
+Drop Date  Last day to drop the course is before the 12thweek of the current semester.
+Cheating  Standard JUST policy will be applied.
+Attendance  Excellent attendance is expected.
+ According to the JUST policy, a student will receive the grade of ZERO (35%) 
+“failed for absence” if he misses more than 20% of the classes.
+ Attendance will be taken by calling the names , passing a sign-up sheet or by the 
+online system
+ If you miss a class, it is your responsibility to find out about any announcements 
+or assignments you may have missed.
+Workload  Average work-load student should expect to spend is 8 hours/week.
+Grading and Exams  Graded exam papers will be returned within a week.
+Participation  Participation in the class will positively affect your performance.
+ Disruption and side talks will possibly result in dismissal from class.
+ No eating or chewing gums are allowed in class.
+Important RED Notes  Students who take this course before successfully passing the prerequisite 
+course (NES311) have a failure risk that increases by more than 50%. 
+  Registering for more than 18 credit hours the Summer Semester is strongly 
+discouraged. 
+  The percentage of Multiple-Choice Questions (MCQs) in exams and 
+assignments will not exceed 20%.
