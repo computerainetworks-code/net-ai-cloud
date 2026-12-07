@@ -213,6 +213,73 @@ def answer_question(question: str, top_k: int = 4, history: list[dict] | None = 
         "math_used": math_text or None,
     }
 
+def _extract_json_block(text: str) -> str:
+    cleaned = (text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE | re.MULTILINE)
+    cleaned = re.sub(r"\s*```\s*$", "", cleaned, flags=re.MULTILINE).strip()
+
+    first_brace = cleaned.find("{")
+    first_bracket = cleaned.find("[")
+    candidates = [i for i in (first_brace, first_bracket) if i != -1]
+    if not candidates:
+        raise ValueError("Model response does not contain a JSON object or array.")
+
+    start = min(candidates)
+    depth = 0
+    in_string = False
+    escape = False
+    end_pos = -1
+
+    for i in range(start, len(cleaned)):
+        ch = cleaned[i]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_string:
+            escape = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if not in_string:
+            if ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                if depth == 0:
+                    end_pos = i
+                    break
+
+    if end_pos != -1:
+        return cleaned[start : end_pos + 1]
+    return cleaned[start:]
+
+
+def _repair_common_json_issues(json_str: str) -> str:
+    # إزالة الفواصل الزائدة قبل } أو ]
+    fixed = re.sub(r",\s*([}\]])", r"\1", json_str)
+    # إصلاح backslashes مفردة غير متبوعة برمز escape صحيح داخل النصوص
+    fixed = re.sub(r'\\(?![\\"/bfnrtu])', r'\\\\', fixed)
+    # إغلاق الأقواس غير المغلقة إن انقطع النص عند النهاية
+    open_braces = fixed.count("{") - fixed.count("}")
+    open_brackets = fixed.count("[") - fixed.count("]")
+    if open_brackets > 0:
+        fixed += "]" * open_brackets
+    if open_braces > 0:
+        fixed += "}" * open_braces
+    return fixed
+
+
+def _parse_quiz_json_safely(raw_text: str):
+    import json
+    block = _extract_json_block(raw_text)
+    try:
+        return json.loads(block)
+    except json.JSONDecodeError:
+        repaired = _repair_common_json_issues(block)
+        return json.loads(repaired)
+
+
 def generate_quiz(
     count: int = 5,
     difficulty: str = "medium",
@@ -221,7 +288,7 @@ def generate_quiz(
     chapters_text: str = "",
     lang: str = "en",
 ) -> dict:
-    """يولّد كويزاً منظماً من مادة شبكات الحاسوب بعدد دقيق (5، 10، 20، 30) وموزع على الشباتر."""
+    """يولّد كويزاً منظماً من مادة شبكات الحاسوب بعدد دقيق وموزع على الشابترات مع معالجة JSON آمنة."""
     import json
     import re
     import requests
@@ -230,108 +297,152 @@ def generate_quiz(
         OPENROUTER_API_KEY,
         GEMINI_MODEL,
         retrieve_context,
-        retrieve_context_by_chapters,
-        parse_chapters_strict,
         format_context_blocks,
     )
+
     try:
         from google import genai
+        from google.genai import types as genai_types
     except Exception:
         genai = None
-    allowed_counts = {5, 10, 20, 30}
-    q_count = count if count in allowed_counts else max(1, min(int(count or 5), 30))
+        genai_types = None
+
+    q_count = int(count or 5)
+    if q_count not in (5, 10, 20, 30):
+        q_count = max(1, min(q_count, 30))
+
     diff_norm = (difficulty or "medium").strip().lower()
-    if diff_norm not in {"easy", "medium", "hard"}:
+    if diff_norm not in ("easy", "medium", "hard"):
         diff_norm = "medium"
-    type_norm = (question_type or "mixed").strip().lower()
-    if type_norm not in {"mcq", "solve", "mixed"}:
+
+    type_raw = (question_type or "mixed").strip().lower()
+    if type_raw in ("mcq", "multiple_choice", "multiple-choice"):
+        type_norm = "mcq"
+    elif type_raw in ("solve", "problem", "problems", "short_answer", "short-answer"):
+        type_norm = "solve"
+    else:
         type_norm = "mixed"
+
     mode_norm = (chapters_mode or "all").strip().lower()
     chapter_nums: list[int] = []
-    if mode_norm == "select":
-        chapter_nums, _ = parse_chapters_strict(chapters_text or "")
-        if not chapter_nums:
-            raise ValueError("MISSING_CHAPTER")
-    effective_chapters = chapter_nums if chapter_nums else [1, 2, 3, 4, 5, 6]
-    chapters_list = [f"Chapter {n}" for n in effective_chapters]
-    per_chapter_targets: list[str] = []
-    n_ch = len(chapters_list)
-    base, rem = divmod(q_count, n_ch)
-    for idx, ch in enumerate(chapters_list):
-        c_num = base + (1 if idx < rem else 0)
-        per_chapter_targets.append(f"{ch}: {c_num}")
-    query_str = (
-        f"Computer Networks NES 312 {' '.join(chapters_list)} "
-        "definitions protocols mechanisms formulas numerical examples"
+    if chapters_text:
+        for m in re.findall(r"(?:chapter|ch|شابتر)?\s*0*([1-6])", chapters_text, flags=re.IGNORECASE):
+            n = int(m)
+            if n not in chapter_nums:
+                chapter_nums.append(n)
+
+    if mode_norm == "select" and chapter_nums:
+        chapters_list = [f"Chapter {n}" for n in chapter_nums]
+    else:
+        mode_norm = "all"
+        chapters_list = [f"Chapter {i}" for i in range(1, 7)]
+
+    base_per_ch = q_count // len(chapters_list)
+    remainder = q_count % len(chapters_list)
+    per_chapter_targets = [
+        f"{ch}: ~{base_per_ch + (1 if idx < remainder else 0)}"
+        for idx, ch in enumerate(chapters_list)
+    ]
+
+    lang_norm = "ar" if (lang or "").strip().lower().startswith("ar") else "en"
+    lang_rule = (
+        "Write ALL question prompts, options, answers, and explanations strictly in clear Arabic."
+        if lang_norm == "ar"
+        else "Write ALL question prompts, options, answers, and explanations strictly in clear English."
     )
-    if chapter_nums:
-        chunks = retrieve_context_by_chapters(
-            query_text=query_str,
-            chapter_nums=chapter_nums,
-            top_k=max(12, len(chapter_nums) * 8),
-        )
+
+    query_str = f"NES 312 computer networks {', '.join(chapters_list)} {diff_norm} {type_norm}"
+    if mode_norm == "select":
+        chunks = retrieve_context(query_str, top_k=min(10, max(5, len(chapters_list) * 2)))
         if not chunks:
             raise ValueError(f"لا توجد مقاطع متوفرة للشابترات: {chapters_list}")
         context_txt = format_context_blocks(chunks)
     else:
         chunks = retrieve_context(query_str, top_k=10)
         context_txt = format_context_blocks(chunks) if chunks else _load_full_syllabus_text()[:6000]
+
     type_rule = {
-        "mcq": "Every question MUST be multiple-choice (type: mcq) with 4 options (A, B, C, D).",
-        "solve": "Every question MUST be problem-solving / short-answer (type: solve) with options [].",
-        "mixed": "Mix multiple-choice (type: mcq, 4 options) and problem-solving (type: solve, options []).",
+        "mcq": "Every question MUST be multiple-choice (type: \"mcq\") with 4 distinct options (A, B, C, D).",
+        "solve": "Every question MUST be problem-solving / short-answer (type: \"solve\") with options [].",
+        "mixed": "Mix multiple-choice (type: \"mcq\", 4 options) and problem-solving (type: \"solve\", options []).",
     }[type_norm]
+
+    def _invoke_llm(prompt: str) -> str:
+        if GOOGLE_API_KEY and genai is not None:
+            client = genai.Client(api_key=GOOGLE_API_KEY)
+            config = None
+            if genai_types is not None:
+                try:
+                    config = genai_types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.3,
+                    )
+                except Exception:
+                    config = None
+            if config is not None:
+                resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=config)
+            else:
+                resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+            return (resp.text or "").strip()
+        if OPENROUTER_API_KEY:
+            payload = {
+                "model": "google/gemini-2.0-flash-001",
+                "messages": [{"role": "user", "content": prompt}],
+                "response_format": {"type": "json_object"},
+            }
+            r = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=90,
+            )
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]["content"].strip()
+        raise RuntimeError("No LLM API key configured.")
+
     def _call_llm_batch(batch_n: int, batch_chapters: list[str], start_index: int) -> list[dict]:
         ch_hint = ", ".join(batch_chapters)
         prompt = (
             f"You are a Computer Networks (NES 312) quiz generator.\n"
-            f"Generate EXACTLY {batch_n} questions.\n"
+            f"Generate EXACTLY {batch_n} questions starting at id {start_index}.\n"
             f"Difficulty: {diff_norm}. Question type rule: {type_rule}\n"
             f"Allowed chapters for this batch: {batch_chapters} (spread across {ch_hint}).\n"
             f"Overall quiz distribution across {q_count} questions: " + ", ".join(per_chapter_targets) + ".\n"
-            "Write ALL question prompts, options, answers, and explanations strictly in clear English.\n"
+            f"{lang_rule}\n"
             "Ground every question strictly in the course context below.\n"
-            f"Course Context:\n{context_txt[:9000]}\n\n"
-            "Return ONLY valid JSON without markdown fences:\n"
+            "Ensure all JSON strings properly escape quotes and backslashes.\n"
+            f"Course Context:\n{context_txt[:8500]}\n\n"
+            "Return ONLY a valid JSON object matching this exact schema:\n"
             '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "...", "explanation": "..."}]}'
         )
-        raw_text = ""
-        if GOOGLE_API_KEY and genai is not None:
-            client = genai.Client(api_key=GOOGLE_API_KEY)
-            resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
-            raw_text = (resp.text or "").strip()
-        elif OPENROUTER_API_KEY:
-            r = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "google/gemini-2.5-flash-lite", "messages": [{"role": "user", "content": prompt}]},
-                timeout=60,
+        last_err = None
+        for attempt in range(2):
+            current_prompt = prompt if attempt == 0 else (
+                prompt + "\nIMPORTANT: Output strictly valid, syntactically complete JSON only."
             )
-            r.raise_for_status()
-            raw_text = r.json()["choices"][0]["message"]["content"].strip()
-        else:
-            raise RuntimeError("No LLM API key configured.")
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.MULTILINE).strip()
-        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-        json_str = match.group(0) if match else cleaned
-        parsed = json.loads(json_str)
-        raw_qs = parsed.get("questions") if isinstance(parsed, dict) else []
-        return [x for x in raw_qs if isinstance(x, dict)] if isinstance(raw_qs, list) else []
+            raw_text = _invoke_llm(current_prompt)
+            try:
+                parsed = _parse_quiz_json_safely(raw_text)
+                questions = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+                if isinstance(questions, list) and questions:
+                    return questions
+                last_err = ValueError("Model returned empty quiz questions.")
+            except Exception as exc:
+                last_err = exc
+        raise ValueError(f"Failed to parse quiz JSON from model: {last_err}")
+
     collected: list[dict] = []
-    batch_size = 5
-    attempts = 0
-    max_attempts = max(4, (q_count // batch_size) * 3 + 2)
-    while len(collected) < q_count and attempts < max_attempts:
-        attempts += 1
-        needed = min(batch_size, q_count - len(collected))
-        offset = len(collected)
-        batch_chs = [chapters_list[(offset + k) % len(chapters_list)] for k in range(needed)]
-        uniq_batch_chs = list(dict.fromkeys(batch_chs))
-        items = _call_llm_batch(needed, uniq_batch_chs, offset + 1)
-        for item in items:
+    batch_size = 10
+    while len(collected) < q_count:
+        remaining = q_count - len(collected)
+        current_batch_n = min(batch_size, remaining)
+        batch_items = _call_llm_batch(current_batch_n, chapters_list, len(collected) + 1)
+        for item in batch_items:
             if len(collected) >= q_count:
                 break
-            q_type = str(item.get("type", "mcq")).lower()
+            if not isinstance(item, dict):
+                continue
+            q_type = str(item.get("type") or ("mcq" if type_norm == "mcq" else "solve")).strip().lower()
             if q_type not in {"mcq", "solve"}:
                 q_type = "mcq" if type_norm == "mcq" else "solve"
             opts = item.get("options") if isinstance(item.get("options"), list) else []
@@ -347,8 +458,10 @@ def generate_quiz(
                 "answer": str(item.get("answer") or "").strip(),
                 "explanation": str(item.get("explanation") or "").strip(),
             })
+
     if not collected:
         raise ValueError("Model returned empty quiz questions.")
+
     return {
         "count": len(collected),
         "difficulty": diff_norm,
