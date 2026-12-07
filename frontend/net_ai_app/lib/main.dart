@@ -1076,10 +1076,34 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
 
     try {
+      final sessionHistory = >[];
+      try {
+        final rawMsgs = (_activeSession?['messages'] as List?) ?? const [];
+        for (final m in rawMsgs) {
+          if (m is Map) {
+            final isUser = m['isUser'] == true || m['role'] == 'user';
+            final content = (m['text'] ?? m['content'] ?? '').toString().trim();
+            if (content.isNotEmpty) {
+              sessionHistory.add({
+                'role': isUser ? 'user' : 'assistant',
+                'content': content,
+              });
+            }
+          }
+        }
+        if (sessionHistory.isNotEmpty && sessionHistory.last['role'] == 'user' && sessionHistory.last['content'] == text) {
+          sessionHistory.removeLast();
+        }
+        if (sessionHistory.length > 24) {
+          sessionHistory.removeRange(0, sessionHistory.length - 24);
+        }
+      } catch (_) {}
+
       final payload = <String, dynamic>{
         'question': text,
         'top_k': 5,
         'image_base64': encodedImages.isNotEmpty ? encodedImages.first : null,
+        if (sessionHistory.isNotEmpty) 'history': sessionHistory,
       };
       if (encodedImages.isNotEmpty) {
         payload['images_base64'] = encodedImages;

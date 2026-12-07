@@ -239,6 +239,7 @@ import anyio as _anyio
 class _QuizInput(BaseModel):
     chapters: Optional[List[Any]] = None
     chapters_mode: Optional[str] = None
+    count: Optional[int] = None
     num_questions: int = 5
     difficulty: str = "Medium"
     question_type: str = "MCQ"
@@ -285,7 +286,7 @@ async def post_quiz_real(payload: _QuizInput):
     except ValueError as e:
         return JSONResponse(status_code=400, content={"detail": str(e)})
 
-    q_count = int(payload.num_questions or 5)
+    q_count = int((payload.count if payload.count is not None else payload.num_questions) or 5)
     if q_count not in (5, 10, 20, 30):
         q_count = max(1, min(q_count, 30))
 

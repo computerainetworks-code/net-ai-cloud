@@ -144,7 +144,7 @@ def _resolve_response_language(question: str) -> str:
         return "ar"
     return "en"
 
-def _format_conversation_history(history: list[dict] | None, max_raw_msgs: int = 12) -> str:
+def _format_conversation_history(history: list[dict] | None, max_raw_msgs: int = 24) -> str:
     if not history or not isinstance(history, list):
         return ""
     cleaned = []
@@ -161,22 +161,25 @@ def _format_conversation_history(history: list[dict] | None, max_raw_msgs: int =
         return ""
     older = cleaned[:-max_raw_msgs] if len(cleaned) > max_raw_msgs else []
     recent = cleaned[-max_raw_msgs:]
-    sections = []
+    sections = [
+        "IMPORTANT MEMORY RULE: The student is continuing the SAME chat session. "
+        "When the student refers to a previous question, example, calculation, or explanation without repeating details, "
+        "use the conversation history below directly and never ask 'which question' if it was already discussed here."
+    ]
     if older:
         summary_lines = []
-        for r, c in older[-16:]:
+        for r, c in older[-24:]:
             compact = " ".join(c.split())
-            if len(compact) > 140:
-                compact = compact[:137] + "..."
+            if len(compact) > 180:
+                compact = compact[:177] + "..."
             summary_lines.append(f"- {r}: {compact}")
-        sections.append("Earlier conversation summary:\n" + "\n".join(summary_lines))
+        sections.append("Earlier turns in this same chat:\n" + "\n".join(summary_lines))
     recent_lines = []
     for r, c in recent:
-        trimmed = c if len(c) <= 1200 else c[:1197] + "..."
+        trimmed = c if len(c) <= 1600 else c[:1597] + "..."
         recent_lines.append(f"{r}: {trimmed}")
-    sections.append("Recent conversation turns (in order):\n" + "\n".join(recent_lines))
+    sections.append("Recent turns in this same chat (chronological):\n" + "\n".join(recent_lines))
     return "\n\n".join(sections)
-
 
 def answer_question(question: str, top_k: int = 4, history: list[dict] | None = None) -> dict:
     effective_top_k = max(int(top_k or 5), 12)
