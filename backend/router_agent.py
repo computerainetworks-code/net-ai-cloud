@@ -367,7 +367,24 @@ def generate_quiz(
         "mixed": "Mix multiple-choice (type: \"mcq\", 4 options) and problem-solving (type: \"solve\", options []).",
     }[type_norm]
 
+    def _call_openrouter(prompt: str) -> str:
+        payload = {
+            "model": "google/gemini-2.0-flash-001",
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {"type": "json_object"},
+        }
+        r = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=90,
+        )
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"].strip()
+
     def _invoke_llm(prompt: str) -> str:
+        import time
+
         if GOOGLE_API_KEY and genai is not None:
             client = genai.Client(api_key=GOOGLE_API_KEY)
             config = None
@@ -379,25 +396,36 @@ def generate_quiz(
                     )
                 except Exception:
                     config = None
-            if config is not None:
-                resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=config)
-            else:
-                resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
-            return (resp.text or "").strip()
+
+            last_gemini_err = None
+            for retry_idx in range(3):
+                try:
+                    if config is not None:
+                        resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=config)
+                    else:
+                        resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+                    return (resp.text or "").strip()
+                except Exception as exc:
+                    last_gemini_err = exc
+                    err_str = str(exc).lower()
+                    is_transient = any(
+                        tok in err_str
+                        for tok in ("503", "429", "unavailable", "high demand", "overloaded", "resource_exhausted", "deadline")
+                    )
+                    if is_transient and retry_idx < 2:
+                        time.sleep(1.5 * (2 ** retry_idx))
+                        continue
+                    break
+
+            if OPENROUTER_API_KEY:
+                try:
+                    return _call_openrouter(prompt)
+                except Exception:
+                    pass
+            raise last_gemini_err
+
         if OPENROUTER_API_KEY:
-            payload = {
-                "model": "google/gemini-2.0-flash-001",
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"},
-            }
-            r = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=90,
-            )
-            r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"].strip()
+            return _call_openrouter(prompt)
         raise RuntimeError("No LLM API key configured.")
 
     def _call_llm_batch(batch_n: int, batch_chapters: list[str], start_index: int) -> list[dict]:
