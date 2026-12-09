@@ -406,32 +406,46 @@ def generate_quiz(
             last_gemini_err = None
             for model_name in models_to_try:
                 for retry_idx in range(2):
-                try:
-                    if config is not None:
-                        resp = client.models.generate_content(model=model_name, contents=prompt, config=config)
-                    else:
-                        resp = client.models.generate_content(model=model_name, contents=prompt)
-                    return (resp.text or "").strip()
-                except Exception as exc:
-                    last_gemini_err = exc
-                    err_str = str(exc).lower()
-                    is_transient = any(
-                        tok in err_str
-                        for tok in ("503", "429", "unavailable", "high demand", "overloaded", "resource_exhausted", "deadline")
-                    )
-                    if is_transient and retry_idx < 1:
-                        time.sleep(1.5 * (2 ** retry_idx))
-                        continue
-                    break
-                if last_gemini_err is None:
-                    break
+                    try:
+                        if config is not None:
+                            resp = client.models.generate_content(
+                                model=model_name,
+                                contents=prompt,
+                                config=config,
+                            )
+                        else:
+                            resp = client.models.generate_content(
+                                model=model_name,
+                                contents=prompt,
+                            )
+                        return (resp.text or "").strip()
+                    except Exception as exc:
+                        last_gemini_err = exc
+                        err_str = str(exc).lower()
+                        is_transient = any(
+                            tok in err_str
+                            for tok in (
+                                "503",
+                                "429",
+                                "unavailable",
+                                "high demand",
+                                "overloaded",
+                                "resource_exhausted",
+                                "deadline",
+                            )
+                        )
+                        if is_transient and retry_idx < 1:
+                            time.sleep(1.5 * (2 ** retry_idx))
+                            continue
+                        break
 
             if OPENROUTER_API_KEY:
                 try:
                     return _call_openrouter(prompt)
                 except Exception:
                     pass
-            raise last_gemini_err
+            if last_gemini_err is not None:
+                raise last_gemini_err
 
         if OPENROUTER_API_KEY:
             return _call_openrouter(prompt)
