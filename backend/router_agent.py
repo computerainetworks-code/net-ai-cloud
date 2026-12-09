@@ -397,13 +397,20 @@ def generate_quiz(
                 except Exception:
                     config = None
 
+            fallback_models = [GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"]
+            models_to_try = []
+            for m in fallback_models:
+                if m and m not in models_to_try:
+                    models_to_try.append(m)
+
             last_gemini_err = None
-            for retry_idx in range(3):
+            for model_name in models_to_try:
+                for retry_idx in range(2):
                 try:
                     if config is not None:
-                        resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=config)
+                        resp = client.models.generate_content(model=model_name, contents=prompt, config=config)
                     else:
-                        resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+                        resp = client.models.generate_content(model=model_name, contents=prompt)
                     return (resp.text or "").strip()
                 except Exception as exc:
                     last_gemini_err = exc
@@ -412,9 +419,11 @@ def generate_quiz(
                         tok in err_str
                         for tok in ("503", "429", "unavailable", "high demand", "overloaded", "resource_exhausted", "deadline")
                     )
-                    if is_transient and retry_idx < 2:
+                    if is_transient and retry_idx < 1:
                         time.sleep(1.5 * (2 ** retry_idx))
                         continue
+                    break
+                if last_gemini_err is None:
                     break
 
             if OPENROUTER_API_KEY:
