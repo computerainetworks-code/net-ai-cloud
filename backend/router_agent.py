@@ -367,85 +367,126 @@ def generate_quiz(
         "mixed": "Mix multiple-choice (type: \"mcq\", 4 options) and problem-solving (type: \"solve\", options []).",
     }[type_norm]
 
-    def _call_openrouter(prompt: str) -> str:
-        payload = {
-            "model": "google/gemini-2.0-flash-001",
-            "messages": [{"role": "user", "content": prompt}],
-            "response_format": {"type": "json_object"},
-        }
+    def _get_env_key(*names: str) -> str:
+        import os
+        for name in names:
+            val = (os.getenv(name) or "").strip()
+            if val:
+                return val
+        return ""
+
+    def _call_groq(prompt: str, api_key: str, timeout_s: float = 18.0) -> str:
         r = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
-            json=payload,
-            timeout=90,
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": "llama-3.3-70b-versatile",
+                "messages": [{"role": "user", "content": prompt}],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.3,
+            },
+            timeout=timeout_s,
         )
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
+        return (r.json()["choices"][0]["message"]["content"] or "").strip()
+
+    def _call_openrouter(prompt: str, api_key: str, timeout_s: float = 18.0) -> str:
+        r = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": "google/gemini-2.5-flash",
+                "messages": [{"role": "user", "content": prompt}],
+                "response_format": {"type": "json_object"},
+            },
+            timeout=timeout_s,
+        )
+        r.raise_for_status()
+        return (r.json()["choices"][0]["message"]["content"] or "").strip()
 
     def _invoke_llm(prompt: str) -> str:
         import time
 
-        deadline = time.monotonic() + 80.0
-        gemini_models: list[str] = []
-        for m in [GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.5-flash"]:
-            if m and m not in gemini_models:
-                gemini_models.append(m)
+        groq_key = _get_env_key("Groq_API_KEY", "GROQ_API_KEY")
+        openrouter_key = _get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or "").strip()
+        google_key = _get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or "").strip()
 
-        client = None
-        config = None
-        if GOOGLE_API_KEY and genai is not None:
-            client = genai.Client(api_key=GOOGLE_API_KEY)
+        gemini_client = None
+        gemini_config = None
+        if google_key and genai is not None:
+            gemini_client = genai.Client(api_key=google_key)
             if genai_types is not None:
                 try:
-                    config = genai_types.GenerateContentConfig(
+                    gemini_config = genai_types.GenerateContentConfig(
                         response_mime_type="application/json",
                         temperature=0.3,
                     )
                 except Exception:
-                    config = None
+                    gemini_config = None
 
-        # نبني قائمة أهداف للتبديل الدوري: نماذج Gemini و OpenRouter إن وجد
-        targets: list[tuple[str, str]] = [("gemini", m) for m in gemini_models] if client is not None else []
-        if OPENROUTER_API_KEY:
-            targets.append(("openrouter", "google/gemini-2.0-flash-001"))
+        targets: list[tuple[str, str]] = []
+        if groq_key:
+            targets.append(("groq", groq_key))
+        if openrouter_key:
+            targets.append(("openrouter", openrouter_key))
+        if gemini_client is not None:
+            for m in [GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.5-flash"]:
+                if m and ("gemini", m) not in targets:
+                    targets.append(("gemini", m))
 
         if not targets:
             raise RuntimeError("No LLM API key configured.")
 
+        deadline = time.monotonic() + 75.0
         last_err: Exception | None = None
         idx = 0
+
         while time.monotonic() < deadline:
-            kind, model_name = targets[idx % len(targets)]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.5:
+                break
+            per_call_timeout = min(18.0, max(5.0, remaining))
+            kind, credential_or_model = targets[idx % len(targets)]
             idx += 1
+
             try:
-                if kind == "gemini":
-                    if config is not None:
-                        resp = client.models.generate_content(
-                            model=model_name,
+                if kind == "groq":
+                    text = _call_groq(prompt, credential_or_model, timeout_s=per_call_timeout)
+                elif kind == "openrouter":
+                    text = _call_openrouter(prompt, credential_or_model, timeout_s=per_call_timeout)
+                else:
+                    if gemini_config is not None:
+                        resp = gemini_client.models.generate_content(
+                            model=credential_or_model,
                             contents=prompt,
-                            config=config,
+                            config=gemini_config,
                         )
                     else:
-                        resp = client.models.generate_content(
-                            model=model_name,
+                        resp = gemini_client.models.generate_content(
+                            model=credential_or_model,
                             contents=prompt,
                         )
                     text = (resp.text or "").strip()
-                    if text:
-                        return text
-                    last_err = ValueError(f"Empty response from {model_name}")
-                else:
-                    return _call_openrouter(prompt)
+
+                if text:
+                    return text
+                last_err = ValueError(f"Empty response from {kind}")
             except Exception as exc:
                 last_err = exc
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                rem_after = deadline - time.monotonic()
+                if rem_after <= 0.5:
                     break
-                time.sleep(min(0.6, remaining))
+                time.sleep(min(0.25, rem_after))
 
         if last_err is not None:
             raise last_err
-        raise RuntimeError("Timed out while rotating across LLM models.")
+        raise RuntimeError("Timed out while rotating across providers.")
 
     def _call_llm_batch(batch_n: int, batch_chapters: list[str], start_index: int) -> list[dict]:
         ch_hint = ", ".join(batch_chapters)
