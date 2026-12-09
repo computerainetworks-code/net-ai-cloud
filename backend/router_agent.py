@@ -385,9 +385,16 @@ def generate_quiz(
     def _invoke_llm(prompt: str) -> str:
         import time
 
+        deadline = time.monotonic() + 80.0
+        gemini_models: list[str] = []
+        for m in [GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.5-flash"]:
+            if m and m not in gemini_models:
+                gemini_models.append(m)
+
+        client = None
+        config = None
         if GOOGLE_API_KEY and genai is not None:
             client = genai.Client(api_key=GOOGLE_API_KEY)
-            config = None
             if genai_types is not None:
                 try:
                     config = genai_types.GenerateContentConfig(
@@ -397,59 +404,48 @@ def generate_quiz(
                 except Exception:
                     config = None
 
-            fallback_models = [GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.5-flash"]
-            models_to_try = []
-            for m in fallback_models:
-                if m and m not in models_to_try:
-                    models_to_try.append(m)
-
-            last_gemini_err = None
-            for model_name in models_to_try:
-                for retry_idx in range(2):
-                    try:
-                        if config is not None:
-                            resp = client.models.generate_content(
-                                model=model_name,
-                                contents=prompt,
-                                config=config,
-                            )
-                        else:
-                            resp = client.models.generate_content(
-                                model=model_name,
-                                contents=prompt,
-                            )
-                        return (resp.text or "").strip()
-                    except Exception as exc:
-                        last_gemini_err = exc
-                        err_str = str(exc).lower()
-                        is_transient = any(
-                            tok in err_str
-                            for tok in (
-                                "503",
-                                "429",
-                                "unavailable",
-                                "high demand",
-                                "overloaded",
-                                "resource_exhausted",
-                                "deadline",
-                            )
-                        )
-                        if is_transient and retry_idx < 1:
-                            time.sleep(1.5 * (2 ** retry_idx))
-                            continue
-                        break
-
-            if OPENROUTER_API_KEY:
-                try:
-                    return _call_openrouter(prompt)
-                except Exception:
-                    pass
-            if last_gemini_err is not None:
-                raise last_gemini_err
-
+        # نبني قائمة أهداف للتبديل الدوري: نماذج Gemini و OpenRouter إن وجد
+        targets: list[tuple[str, str]] = [("gemini", m) for m in gemini_models] if client is not None else []
         if OPENROUTER_API_KEY:
-            return _call_openrouter(prompt)
-        raise RuntimeError("No LLM API key configured.")
+            targets.append(("openrouter", "google/gemini-2.0-flash-001"))
+
+        if not targets:
+            raise RuntimeError("No LLM API key configured.")
+
+        last_err: Exception | None = None
+        idx = 0
+        while time.monotonic() < deadline:
+            kind, model_name = targets[idx % len(targets)]
+            idx += 1
+            try:
+                if kind == "gemini":
+                    if config is not None:
+                        resp = client.models.generate_content(
+                            model=model_name,
+                            contents=prompt,
+                            config=config,
+                        )
+                    else:
+                        resp = client.models.generate_content(
+                            model=model_name,
+                            contents=prompt,
+                        )
+                    text = (resp.text or "").strip()
+                    if text:
+                        return text
+                    last_err = ValueError(f"Empty response from {model_name}")
+                else:
+                    return _call_openrouter(prompt)
+            except Exception as exc:
+                last_err = exc
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.6, remaining))
+
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("Timed out while rotating across LLM models.")
 
     def _call_llm_batch(batch_n: int, batch_chapters: list[str], start_index: int) -> list[dict]:
         ch_hint = ", ".join(batch_chapters)
