@@ -469,7 +469,7 @@ def generate_quiz(
     def _invoke_llm(prompt: str, preferred_slot: int = 0) -> str:
         import time
 
-        deadline = time.monotonic() + 7.5
+        deadline = time.monotonic() + 5.5
         groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
         or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
         g_keys = _split_keys(_get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or ""))
@@ -490,7 +490,7 @@ def generate_quiz(
         ordered_pools = provider_pools[start_idx:] + provider_pools[:start_idx]
 
         last_err: Exception | None = None
-        for round_idx in range(2):
+        for round_idx in range(1):
             for kind, api_key, models in ordered_pools:
                 rem_t = deadline - time.monotonic()
                 if rem_t <= 1.2:
@@ -498,7 +498,7 @@ def generate_quiz(
                 if round_idx >= len(models):
                     continue
                 m_name = models[round_idx]
-                t_call = max(2.0, min(5.0, rem_t))
+                t_call = max(1.8, min(3.5, rem_t))
                 try:
                     if kind == "groq":
                         out = _call_groq_model(prompt, api_key, m_name, timeout_s=t_call)
@@ -610,11 +610,11 @@ def generate_quiz(
         batch_results: dict[int, list[dict]] = {}
         import time as _t_mod
         import time as _t_mod
-        _q_budget = 8.0 if q_count <= 5 else (11.0 if q_count <= 10 else (14.0 if q_count <= 20 else 16.0))
+        _q_budget = 6.5 if q_count <= 5 else (9.0 if q_count <= 10 else 11.5)
         _quiz_start = _t_mod.monotonic()
         _quiz_deadline = _quiz_start + _q_budget
         _wait_timeout = max(4.0, _q_budget - 0.5)
-        _quiz_deadline = _quiz_start + 11.5
+        _quiz_deadline = _quiz_start + _q_budget
         pool = ThreadPoolExecutor(max_workers=min(4, len(batch_specs)))
         try:
             fut_map = {
@@ -662,7 +662,7 @@ def generate_quiz(
         _quiz_deadline = _t_mod.monotonic() + _fb_b
 
     extra_rounds = 0
-    while len(collected) < q_count and _t_mod.monotonic() < (_quiz_deadline - 2.0) and extra_rounds < 1:
+    while False:
         extra_rounds += 1
         remaining = q_count - len(collected)
         current_batch_n = min(10, remaining)
