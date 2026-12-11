@@ -304,6 +304,8 @@ def generate_quiz(
     """يولّد كويزاً منظماً من مادة شبكات الحاسوب بعدد دقيق وموزع على الشابترات مع معالجة JSON آمنة."""
     import json
     import re
+    import time
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     import requests
     from rag_service import (
         GOOGLE_API_KEY,
@@ -350,39 +352,37 @@ def generate_quiz(
         mode_norm = "all"
         chapters_list = [f"Chapter {i}" for i in range(1, 7)]
 
-    base_per_ch = q_count // len(chapters_list)
-    remainder = q_count % len(chapters_list)
-    per_chapter_targets = [
-        f"{ch}: ~{base_per_ch + (1 if idx < remainder else 0)}"
-        for idx, ch in enumerate(chapters_list)
-    ]
-
     lang_norm = "ar" if (lang or "").strip().lower().startswith("ar") else "en"
-    lang_rule = "Write ALL questions, options, answers, explanations, and step-by-step solution methods strictly in clear technical English."
-    lang_rule = "Write ALL questions, options, answers, explanations, and step-by-step solution methods strictly in clear technical English."
+    lang_rule = (
+        "Write ALL questions, options, answers, and concise explanations in clear Arabic with accurate English networking terms where needed."
+        if lang_norm == "ar"
+        else "Write ALL questions, options, answers, and concise explanations strictly in clear technical English."
+    )
 
     chapter_contexts: dict[str, str] = {}
     all_chunks_collected = []
     for ch_label in chapters_list:
-        ch_q = f"{ch_label} computer networks"
-        ch_chunks = retrieve_context(ch_q, top_k=8)
-        # تفضيل المقاطع التي تنتمي فعلاً لنفس الشابتر إن وُجدت وسوم شابتر أو أرقام في النص
         ch_num_m = re.search(r"(\d+)", ch_label)
         ch_num_s = ch_num_m.group(1) if ch_num_m else ""
-        filtered_chunks = []
+        ch_chunks = retrieve_context(f"{ch_label} computer networks", top_k=8)
+        strict_chunks = []
         if ch_num_s and ch_chunks:
             for c in ch_chunks:
                 c_str = str(c)
-                has_other_ch = bool(re.search(rf"\b(?:chapter|ch)\s*0*(?!{ch_num_s}\b)[1-9]\d*\b", c_str, flags=re.IGNORECASE))
-                matches_this_ch = bool(re.search(rf"\b(?:chapter|ch)\s*0*{ch_num_s}\b", c_str, flags=re.IGNORECASE))
+                has_other_ch = bool(
+                    re.search(rf"\b(?:chapter|ch)\s*0*(?!{ch_num_s}\b)[1-9]\d*\b", c_str, flags=re.IGNORECASE)
+                )
+                matches_this_ch = bool(
+                    re.search(rf"\b(?:chapter|ch)\s*0*{ch_num_s}\b", c_str, flags=re.IGNORECASE)
+                )
                 if matches_this_ch and not has_other_ch:
-                    filtered_chunks.append(c)
+                    strict_chunks.append(c)
                 elif not has_other_ch:
-                    filtered_chunks.append(c)
-        chosen_chunks = filtered_chunks if filtered_chunks else ch_chunks
-        if chosen_chunks:
-            chapter_contexts[ch_label] = format_context_blocks(chosen_chunks)
-            all_chunks_collected.extend(chosen_chunks)
+                    strict_chunks.append(c)
+        chosen = strict_chunks if strict_chunks else ch_chunks
+        if chosen:
+            chapter_contexts[ch_label] = format_context_blocks(chosen)
+            all_chunks_collected.extend(chosen)
         else:
             chapter_contexts[ch_label] = ""
 
@@ -392,9 +392,9 @@ def generate_quiz(
     context_txt = format_context_blocks(all_chunks_collected) if all_chunks_collected else _load_full_syllabus_text()[:6000]
 
     type_rule = {
-        "mcq": "Every question MUST be multiple-choice (type: \"mcq\") with 4 distinct options (A, B, C, D).",
-        "solve": "Every question MUST be problem-solving / short-answer (type: \"solve\") with options [].",
-        "mixed": "Mix multiple-choice (type: \"mcq\", 4 options) and problem-solving (type: \"solve\", options []).",
+        "mcq": 'Every question MUST be multiple-choice (type: "mcq") with 4 clear, distinct options ("A) ...", "B) ...", "C) ...", "D) ...").',
+        "solve": 'Every question MUST be problem-solving / short-answer (type: "solve") with options [].',
+        "mixed": 'Mix multiple-choice (type: "mcq", 4 options) and problem-solving (type: "solve", options []).',
     }[type_norm]
 
     def _get_env_key(*names: str) -> str:
@@ -405,29 +405,16 @@ def generate_quiz(
                 return val
         return ""
 
-    GROQ_MODELS = [
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-    ]
-    OPENROUTER_MODELS = [
-        "google/gemini-2.5-flash",
-        "qwen/qwen3-32b",
-    ]
+    GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    OPENROUTER_MODELS = ["google/gemini-2.5-flash", "qwen/qwen3-32b"]
     GEMINI_MODELS = [
-        m for m in [
-            "gemini-3.5-flash",
-            "gemini-2.5-flash",
-            (GEMINI_MODEL or "").strip(),
-        ] if m
+        m for m in ["gemini-3.5-flash", "gemini-2.5-flash", (GEMINI_MODEL or "").strip()] if m
     ]
 
     def _call_groq_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 9.0) -> str:
         r = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json={
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
@@ -442,10 +429,7 @@ def generate_quiz(
     def _call_openrouter_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 9.0) -> str:
         r = requests.post(
             "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json={
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
@@ -464,10 +448,7 @@ def generate_quiz(
         g_cfg = None
         if genai_types is not None:
             try:
-                g_cfg = genai_types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.3,
-                )
+                g_cfg = genai_types.GenerateContentConfig(response_mime_type="application/json", temperature=0.3)
             except Exception:
                 g_cfg = None
         resp = (
@@ -487,9 +468,7 @@ def generate_quiz(
         return [x for x in parts if x]
 
     def _invoke_llm(prompt: str, preferred_slot: int = 0) -> str:
-        import time
-
-        deadline = time.monotonic() + 5.5
+        deadline = time.monotonic() + 8.0
         groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
         or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
         g_keys = _split_keys(_get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or ""))
@@ -510,15 +489,12 @@ def generate_quiz(
         ordered_pools = provider_pools[start_idx:] + provider_pools[:start_idx]
 
         last_err: Exception | None = None
-        for round_idx in range(1):
-            for kind, api_key, models in ordered_pools:
+        for kind, api_key, models in ordered_pools:
+            for m_name in models:
                 rem_t = deadline - time.monotonic()
                 if rem_t <= 1.2:
                     break
-                if round_idx >= len(models):
-                    continue
-                m_name = models[round_idx]
-                t_call = max(1.8, min(3.5, rem_t))
+                t_call = max(2.0, min(6.0, rem_t))
                 try:
                     if kind == "groq":
                         out = _call_groq_model(prompt, api_key, m_name, timeout_s=t_call)
@@ -531,262 +507,206 @@ def generate_quiz(
                 except Exception as exc:
                     last_err = exc
                     continue
-            if time.monotonic() >= deadline - 1.2:
-                break
+        raise RuntimeError(f"Quiz generation failed: {last_err}")
 
-        raise RuntimeError(f"Fast multi-key quiz generation failed: {last_err}")
-
-    all_chs = chapters_list if chapters_list else ["Chapter 1"]
-    if len(all_chs) <= 2:
-        key1_chapters = list(all_chs)
-        key2_chapters = list(all_chs)
-    elif len(all_chs) <= 4:
-        mid_ch = max(1, len(all_chs) // 2)
-        key1_chapters = all_chs[:mid_ch]
-        key2_chapters = all_chs[mid_ch:]
-    else:
-        key1_chapters = all_chs[:3]
-        key2_chapters = all_chs[3:6]
-    if not key1_chapters:
-        key1_chapters = list(all_chs)
-    if not key2_chapters:
-        key2_chapters = list(key1_chapters)
-
-    def _call_llm_batch(
-        batch_n: int,
-        batch_chapters: list[str],
-        start_index: int,
-        slot_idx: int = 0,
-        avoid_questions: list[str] | None = None,
-    ) -> list[dict]:
+    def _call_llm_batch(batch_n: int, batch_chapters: list[str], start_index: int, slot_idx: int = 0) -> list[dict]:
         b_chs = batch_chapters if batch_chapters else ["Chapter 1"]
         assigned_per_q = [b_chs[i % len(b_chs)] for i in range(batch_n)]
-        q_ch_map = ", ".join(
-            f"q#{start_index + i}->{assigned_per_q[i]}" for i in range(batch_n)
-        )
-        angle_hint = ""
-        if len(b_chs) <= 2:
-            angle_hint = (
-                "Since only 1-2 chapters are selected, vary question angles across definitions, "
-                "protocol mechanics, numerical/analytical calculations, comparisons, and edge cases.\n"
-            )
-        avoid_block = ""
-        if avoid_questions:
-            sample_avoid = [q[:110] for q in avoid_questions[-24:]]
-            avoid_block = (
-                "Do NOT repeat or closely rephrase any of these previously generated questions:\n- "
-                + "\n- ".join(sample_avoid)
-                + "\n"
-            )
+        q_ch_map = ", ".join(f"q#{start_index + i}->{assigned_per_q[i]}" for i in range(batch_n))
+
         scoped_ctx_parts = []
         for ch_item in b_chs:
             c_txt = (chapter_contexts.get(ch_item) or "").strip()
             if c_txt:
-                scoped_ctx_parts.append(f"[{ch_item} Context]\n{c_txt[:900]}")
-        scoped_context = "\n\n".join(scoped_ctx_parts) if scoped_ctx_parts else context_txt[:1000]
+                scoped_ctx_parts.append(f"[{ch_item} Material]\n{c_txt[:1200]}")
+        scoped_context = "\n\n".join(scoped_ctx_parts) if scoped_ctx_parts else context_txt[:1200]
 
         prompt = (
             f"You are a Computer Networks quiz generator.\n"
-            f"Generate EXACTLY {batch_n} distinct, non-overlapping questions starting at id {start_index}.\n"
-            f"Assign each question in this batch to its chapter: {q_ch_map}.\n"
-            f"STRICT RULE: Every question MUST come strictly from the assigned chapter's own material/context. Do NOT pull topics from other chapters.\n"
-            f"Keep questions clean, well-structured, and focused on the chapter's actual content. Keep explanations simple, clear, and concise without repeating text.\n"
-            f"Difficulty: {diff_norm}. Question type rule: {type_rule}\n"
+            f"Generate EXACTLY {batch_n} clear, focused questions starting at id {start_index}.\n"
+            f"Assign each question to its exact chapter: {q_ch_map}.\n"
+            f"STRICT RULE: Every question MUST match ONLY its assigned chapter's own concepts and material. Never mix topics from other chapters.\n"
+            f"Keep questions simple and direct, options distinct, and explanation brief (1-2 clear sentences, no repetition).\n"
+            f"Difficulty: {diff_norm}. Type rule: {type_rule}\n"
             f"{lang_rule}\n"
-            f"{angle_hint}"
-            f"{avoid_block}"
-            "Ensure all JSON strings properly escape quotes and backslashes.\n"
-            f"Chapter Context:\n{scoped_context[:1800]}\n\n"
-            "Return ONLY a valid JSON object matching this exact schema:\n"
-            '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": _sanitize_quiz_text("...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": _sanitize_quiz_text("...", "explanation": _sanitize_quiz_text("concise technical explanation"}]}')
+            f"Material:\n{scoped_context[:2000]}\n\n"
+            "Return ONLY valid JSON matching this schema:\n"
+            '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "A) ...", "explanation": "Short, clear explanation."}]}'
+        )
         raw_text = _invoke_llm(prompt, preferred_slot=slot_idx)
         parsed = _parse_quiz_json_safely(raw_text)
         questions = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
-        if isinstance(questions, list) and questions:
-            out_items: list[dict] = []
+        out_items: list[dict] = []
+        if isinstance(questions, list):
             for idx_q, q_obj in enumerate(questions):
                 if isinstance(q_obj, dict):
                     q_copy = dict(q_obj)
                     if not str(q_copy.get("chapter") or "").strip():
                         q_copy["chapter"] = assigned_per_q[idx_q % len(assigned_per_q)]
                     out_items.append(q_copy)
-            return out_items
-        raise ValueError("Model returned empty quiz questions.")
+        if not out_items:
+            raise ValueError("Model returned empty quiz questions.")
+        return out_items
 
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+    def _normalize_item(item: dict, q_num: int, fallback_ch: str) -> dict | None:
+        if not isinstance(item, dict):
+            return None
+        q_text = _sanitize_quiz_text(str(item.get("question") or "").strip())
+        if len(q_text) < 6:
+            return None
+        q_type = str(item.get("type") or ("mcq" if type_norm == "mcq" else "solve")).strip().lower()
+        if q_type not in {"mcq", "solve"}:
+            q_type = "mcq" if type_norm == "mcq" else "solve"
+        raw_opts = item.get("options") if isinstance(item.get("options"), list) else []
+        opts = [_sanitize_quiz_text(str(o).strip()) for o in raw_opts if str(o).strip()]
+        if q_type == "solve":
+            opts = []
+        ans = _sanitize_quiz_text(str(item.get("answer") or "").strip())
+        exp = _sanitize_quiz_text(str(item.get("explanation") or "").strip())
+        # إزالة تكرار نفس الجملة داخل الشرح إن تكررت
+        exp_parts = [p.strip() for p in re.split(r"(?<=[.!?؟])\s+", exp) if p.strip()]
+        dedup_exp: list[str] = []
+        for ep in exp_parts:
+            if ep.lower() not in {x.lower() for x in dedup_exp}:
+                dedup_exp.append(ep)
+        exp_clean = " ".join(dedup_exp) if dedup_exp else ans
+        ch_val = _sanitize_quiz_text(str(item.get("chapter") or fallback_ch).strip()) or fallback_ch
+        return {
+            "id": q_num,
+            "chapter": ch_val,
+            "type": q_type,
+            "question": q_text,
+            "options": opts,
+            "answer": ans,
+            "explanation": exp_clean,
+        }
+
+    collected: list[dict] = []
+    seen_questions: set[str] = set()
 
     batch_size = 10 if q_count >= 16 else (6 if q_count >= 8 else q_count)
     batch_specs: list[tuple[int, int, int, list[str]]] = []
     cur_start = 1
     rem_q = q_count
-    batch_num = 0
+    b_idx = 0
     while rem_q > 0:
         b_n = min(batch_size, rem_q)
-        slot_for_batch = batch_num % 2
-        chs_for_batch = key1_chapters if slot_for_batch == 0 else key2_chapters
-        batch_specs.append((b_n, cur_start, slot_for_batch, chs_for_batch))
+        batch_specs.append((b_n, cur_start, b_idx % 2, chapters_list))
         cur_start += b_n
         rem_q -= b_n
-        batch_num += 1
+        b_idx += 1
 
     raw_merged: list[dict] = []
     if len(batch_specs) == 1:
         b_n0, s0_b, sl0, chs0 = batch_specs[0]
-        raw_merged = _call_llm_batch(b_n0, chs0, s0_b, slot_idx=sl0)
+        try:
+            raw_merged = _call_llm_batch(b_n0, chs0, s0_b, slot_idx=sl0)
+        except Exception:
+            raw_merged = []
     else:
         batch_results: dict[int, list[dict]] = {}
-        import time as _t_mod
-        import time as _t_mod
-        _q_budget = 6.5 if q_count <= 5 else (9.0 if q_count <= 10 else 11.5)
-        _quiz_start = _t_mod.monotonic()
-        _quiz_deadline = _quiz_start + _q_budget
-        _wait_timeout = max(4.0, _q_budget - 0.5)
-        _quiz_deadline = _quiz_start + _q_budget
         pool = ThreadPoolExecutor(max_workers=min(4, len(batch_specs)))
         try:
             fut_map = {
-                pool.submit(_call_llm_batch, b_n, chs_b, s_idx_b, sl_b, None): s_idx_b
+                pool.submit(_call_llm_batch, b_n, chs_b, s_idx_b, sl_b): s_idx_b
                 for b_n, s_idx_b, sl_b, chs_b in batch_specs
             }
-            try:
-                for fut in as_completed(fut_map, timeout=_wait_timeout):
-                    s_idx_b = fut_map[fut]
-                    try:
-                        batch_results[s_idx_b] = fut.result(timeout=1.0)
-                    except Exception:
-                        batch_results[s_idx_b] = []
-            except Exception:
-                pass
+            for fut in as_completed(fut_map, timeout=11.0):
+                s_idx_b = fut_map[fut]
+                try:
+                    batch_results[s_idx_b] = fut.result(timeout=1.5)
+                except Exception:
+                    batch_results[s_idx_b] = []
+        except Exception:
+            pass
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
         for _, s_idx_b, _, _ in batch_specs:
             raw_merged.extend(batch_results.get(s_idx_b, []))
 
-    collected: list[dict] = []
-    seen_questions: set[str] = set()
     for item in raw_merged:
         if len(collected) >= q_count:
             break
-        if not isinstance(item, dict):
+        fb_ch = chapters_list[len(collected) % len(chapters_list)]
+        norm_item = _normalize_item(item, len(collected) + 1, fb_ch)
+        if not norm_item:
             continue
-        q_text = str(item.get("question") or "").strip()
-        if len(q_text) < 6:
+        q_key = " ".join(norm_item["question"].lower().split())
+        if q_key in seen_questions:
             continue
-        norm_q = " ".join(q_text.lower().split())
-        if norm_q in seen_questions:
-            continue
-        seen_questions.add(norm_q)
-        q_type = str(item.get("type") or ("mcq" if type_norm == "mcq" else "solve")).strip().lower()
-        if q_type not in {"mcq", "solve"}:
-            q_type = "mcq" if type_norm == "mcq" else "solve"
-        opts = item.get("options") if isinstance(item.get("options"), list) else []
-        if q_type == "solve":
-            opts = []
-        assigned_ch = str(item.get("chapter") or chapters_list[len(collected) % len(chapters_list)]).strip()
-    if "_quiz_deadline" not in locals():
-        import time as _t_mod
-        _fb_b = 8.0 if q_count <= 5 else (11.0 if q_count <= 10 else (14.0 if q_count <= 20 else 16.0))
-        _quiz_deadline = _t_mod.monotonic() + _fb_b
+        seen_questions.add(q_key)
+        collected.append(norm_item)
 
-    extra_rounds = 0
-    while False:
-        extra_rounds += 1
-        remaining = q_count - len(collected)
-        current_batch_n = min(10, remaining)
-        try:
-            batch_items = _call_llm_batch(current_batch_n, chapters_list, len(collected) + 1, slot_idx=2)
-        except Exception:
-            batch_items = []
-        for item in batch_items:
-            if len(collected) >= q_count:
-                break
-            if not isinstance(item, dict):
-                continue
-            q_text = str(item.get("question") or "").strip()
-            if len(q_text) < 6:
-                continue
-            norm_q = " ".join(q_text.lower().split())
-            if norm_q in seen_questions:
-                continue
-            seen_questions.add(norm_q)
-            q_type = str(item.get("type") or ("mcq" if type_norm == "mcq" else "solve")).strip().lower()
-            if q_type not in {"mcq", "solve"}:
-                q_type = "mcq" if type_norm == "mcq" else "solve"
-            opts = item.get("options") if isinstance(item.get("options"), list) else []
-            if q_type == "solve":
-                opts = []
-            assigned_ch = str(item.get("chapter") or chapters_list[len(collected) % len(chapters_list)]).strip()
-            collected.append({
-                "id": len(collected) + 1,
-                "chapter": assigned_ch,
-                "type": q_type,
-                "question": _sanitize_quiz_text(q_text),
-                "options": opts,
-                "answer": _sanitize_quiz_text(str(item.get("answer") or "").strip()),
-                "explanation": _sanitize_quiz_text(str(item.get("explanation") or "").strip()),
-            })
-
-    ctx_lines = [ln.strip() for ln in (context_txt or "").splitlines() if len(ln.strip()) > 25]
-    def _extract_chapter_points(ch_label: str) -> list[str]:
-        import re as _re_pt
-        raw_src = (chapter_contexts.get(ch_label) if 'chapter_contexts' in locals() else '') or context_txt or ''
-        if len(raw_src.strip()) < 120:
-            _m_ch = _re_pt.search(r'(\d+)', ch_label)
-            _ch_num = _m_ch.group(1) if _m_ch else ''
-            _raw_dir = Path(__file__).resolve().parent.parent / 'database' / 'raw_materials'
-            if _raw_dir.exists() and _ch_num:
-                for _f in sorted(_raw_dir.glob('*')):
-                    if _re_pt.search(rf'ch(?:apter)?[_\s-]*0*{_ch_num}\b', _f.name, flags=_re_pt.IGNORECASE):
+    def _clean_chapter_points(ch_label: str) -> list[str]:
+        m_num = re.search(r"(\d+)", ch_label)
+        t_num = m_num.group(1) if m_num else ""
+        src_txt = chapter_contexts.get(ch_label) or ""
+        if not src_txt.strip() and t_num:
+            raw_dir = Path(__file__).resolve().parent.parent / "database" / "raw_materials"
+            if raw_dir.exists():
+                for f in sorted(raw_dir.glob("*")):
+                    if re.search(rf"ch(?:apter)?[_\s-]*0*{t_num}(?!\d)", f.name, flags=re.IGNORECASE):
                         try:
-                            raw_src += '\n' + _f.read_text(encoding='utf-8', errors='ignore')[:4000]
+                            src_txt += "\n" + f.read_text(encoding="utf-8", errors="ignore")[:5000]
                         except Exception:
                             pass
-        chunks_raw = _re_pt.split(r'[\n\r]+|(?<=[.!?؟۔])\s+', raw_src)
-        points: list[str] = []
-        for seg in chunks_raw:
-            s = _re_pt.sub(r'https?://\S+|www\.\S+', ' ', seg)
-            s = _re_pt.sub(r'\b[\w\-.]+\.(?:pdf|pptx?|docx?|txt|md)(?:_p\d+)?(?:_c\d+)?\b', ' ', s, flags=_re_pt.IGNORECASE)
-            s = _re_pt.sub(r'(?:المصدر|Source)\s*[:：]\s*[^\n]+', ' ', s, flags=_re_pt.IGNORECASE)
-            s = _re_pt.sub(r'[♦•▪◆■□●○★☆►▸▶▼▲]+', ' ', s)
-            s = _re_pt.sub(r'\s+', ' ', s).strip(' -–—:;,.?؟!\t\r\n')
-            if len(s) > 150:
-                s = s[:147].rsplit(' ', 1)[0].strip() + '...'
-            if len(s) >= 18 and sum(ch.isalnum() for ch in s) >= 10:
-                if s not in points:
-                    points.append(s)
-        return points
+        parts = re.split(r"[\n\r]+|(?<=[.!?؟])\s+", src_txt)
+        pts: list[str] = []
+        for seg in parts:
+            s = re.sub(r"https?://\S+|www\.\S+", " ", seg)
+            s = re.sub(r"\b[\w\-.]+\.(?:pdf|pptx?|docx?|txt|md)(?:_p\d+)?(?:_c\d+)?\b", " ", s, flags=re.IGNORECASE)
+            s = re.sub(r"(?:المصدر|Source)\s*[:：]\s*[^\n]+", " ", s, flags=re.IGNORECASE)
+            s = re.sub(r"\s+", " ", s).strip(" -–—:;,.?؟!\t\r\n")
+            if len(s) < 25 or len(s) > 150:
+                continue
+            # تجاهل أسطر الفهرس التي تحتوي أرقام أقسام متعددة أو أرقام صفحات متلاحقة
+            if len(re.findall(r"\b\d+\.\d+\b", s)) >= 2:
+                continue
+            if len(re.findall(r"\b\d{1,3}\b", s)) >= 4:
+                continue
+            if t_num and re.search(rf"\b(?:chapter|ch)\s*0*(?!{t_num}\b)[1-9]\d*\b", s, flags=re.IGNORECASE):
+                continue
+            if s not in pts:
+                pts.append(s)
+        return pts
 
-    idx_fb = 0
+    fb_idx = 0
     while len(collected) < q_count:
         q_num = len(collected) + 1
         ch_fb = chapters_list[len(collected) % len(chapters_list)]
-        ch_pts = _extract_chapter_points(ch_fb)
-        pt = ch_pts[idx_fb % len(ch_pts)] if ch_pts else f'Topic covered in {ch_fb}'
-        other_pt = ch_pts[(idx_fb + 1) % len(ch_pts)] if len(ch_pts) > 1 else f'Another point in {ch_fb}'
-        idx_fb += 1
-        q_type_fb = 'mcq' if (type_norm == 'mcq' or (type_norm == 'mixed' and q_num % 2 == 1)) else 'solve'
-        if q_type_fb == 'mcq':
-            q_txt_fb = f'In {ch_fb}, what is true about: {pt}?'
-            opts_fb = [
-                f'A) {pt}',
-                f'B) {other_pt}',
-                f'C) It does not apply to {ch_fb}',
-                'D) None of the above',
-            ]
-            ans_fb = f'A) {pt}'
+        pts = _clean_chapter_points(ch_fb)
+        if pts:
+            main_p = pts[fb_idx % len(pts)]
+            other_p = pts[(fb_idx + 1) % len(pts)] if len(pts) > 1 else f"A different topic in {ch_fb}"
         else:
-            q_txt_fb = f'In {ch_fb}, explain briefly: {pt}'
+            main_p = f"Core concept in {ch_fb}"
+            other_p = f"Unrelated point outside {ch_fb}"
+        fb_idx += 1
+
+        q_t = "mcq" if (type_norm == "mcq" or (type_norm == "mixed" and q_num % 2 == 1)) else "solve"
+        if q_t == "mcq":
+            q_body = f"Which statement is accurate for {ch_fb}?" if lang_norm == "en" else f"أي عبارة صحيحة ضمن {ch_fb}؟"
+            opts_fb = [
+                f"A) {main_p}",
+                f"B) {other_p}",
+                f"C) Not part of {ch_fb}" if lang_norm == "en" else f"ج) لا ينتمي إلى {ch_fb}",
+                "D) None of the above" if lang_norm == "en" else "د) لا شيء مما سبق",
+            ]
+            ans_fb = f"A) {main_p}"
+        else:
+            q_body = f"Briefly explain this concept from {ch_fb}: {main_p}" if lang_norm == "en" else f"اشرح باختصار هذا المفهوم من {ch_fb}: {main_p}"
             opts_fb = []
-            ans_fb = pt
-        exp_fb = f'{ch_fb} summary: {pt}'
+            ans_fb = main_p
+
+        exp_fb = f"In {ch_fb}: {main_p}." if lang_norm == "en" else f"في {ch_fb}: {main_p}."
         collected.append({
-            'id': q_num,
-            'chapter': ch_fb,
-            'type': q_type_fb,
-            'question': _sanitize_quiz_text(q_txt_fb),
-            'options': opts_fb,
-            'answer': _sanitize_quiz_text(ans_fb),
-            'explanation': _sanitize_quiz_text(exp_fb),
+            "id": q_num,
+            "chapter": ch_fb,
+            "type": q_t,
+            "question": _sanitize_quiz_text(q_body),
+            "options": opts_fb,
+            "answer": _sanitize_quiz_text(ans_fb),
+            "explanation": _sanitize_quiz_text(exp_fb),
         })
 
     return {
