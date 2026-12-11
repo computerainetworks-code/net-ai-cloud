@@ -410,116 +410,226 @@ def generate_quiz(
         r.raise_for_status()
         return (r.json()["choices"][0]["message"]["content"] or "").strip()
 
-    def _invoke_llm(prompt: str) -> str:
+    def _split_keys(raw_val: str) -> list[str]:
+        if not raw_val:
+            return []
+        parts = [x.strip() for x in raw_val.replace("\n", ",").replace(";", ",").split(",")]
+        return [x for x in parts if x]
+
+    def _split_keys(raw_val: str) -> list[str]:
+        if not raw_val:
+            return []
+        parts = [x.strip() for x in raw_val.replace("\n", ",").replace(";", ",").split(",")]
+        return [x for x in parts if x]
+
+    def _invoke_llm(prompt: str, preferred_slot: int = 0) -> str:
         import time
 
-        groq_key = _get_env_key("Groq_API_KEY", "GROQ_API_KEY")
-        openrouter_key = _get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or "").strip()
+        groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
+        or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
         google_key = _get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or "").strip()
 
-        gemini_client = None
-        gemini_config = None
-        if google_key and genai is not None:
-            gemini_client = genai.Client(api_key=google_key)
-            if genai_types is not None:
-                try:
-                    gemini_config = genai_types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.3,
-                    )
-                except Exception:
-                    gemini_config = None
+        key_slots: list[tuple[str, str]] = []
+        if len(groq_keys) >= 2:
+            key_slots = [("groq", groq_keys[0]), ("groq", groq_keys[1])]
+        elif len(groq_keys) == 1 and len(or_keys) >= 1:
+            key_slots = [("groq", groq_keys[0]), ("openrouter", or_keys[0])]
+        elif len(groq_keys) == 1:
+            key_slots = [("groq", groq_keys[0])]
+        elif len(or_keys) >= 2:
+            key_slots = [("openrouter", or_keys[0]), ("openrouter", or_keys[1])]
+        elif len(or_keys) == 1:
+            key_slots = [("openrouter", or_keys[0])]
 
-        targets: list[tuple[str, str]] = []
-        if groq_key:
-            targets.append(("groq", groq_key))
-        if openrouter_key:
-            targets.append(("openrouter", openrouter_key))
-        if gemini_client is not None:
-            for m in [GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.5-flash"]:
-                if m and ("gemini", m) not in targets:
-                    targets.append(("gemini", m))
-
-        if not targets:
+        if not key_slots and not google_key:
             raise RuntimeError("No LLM API key configured.")
 
-        deadline = time.monotonic() + 75.0
+        def _run_slot(kind: str, api_key: str, timeout_s: float) -> str:
+            t_s = max(2.0, float(timeout_s))
+            if kind == "groq":
+                return _call_groq(prompt, api_key, timeout_s=t_s)
+            if kind == "openrouter":
+                return _call_openrouter(prompt, api_key, timeout_s=t_s)
+            raise ValueError(f"Unknown provider: {kind}")
+
         last_err: Exception | None = None
-        idx = 0
 
-        while time.monotonic() < deadline:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0.5:
-                break
-            per_call_timeout = min(18.0, max(5.0, remaining))
-            kind, credential_or_model = targets[idx % len(targets)]
-            idx += 1
+        # خطة سريعة مباشرة لتقليل زمن الانتظار الإجمالي
+        s0 = 0 if len(key_slots) == 1 else (preferred_slot % len(key_slots))
+        s1 = (s0 + 1) % len(key_slots) if len(key_slots) >= 2 else s0
+        plan: list[tuple[int, float]] = []
+        if len(key_slots) >= 1:
+            plan.append((s0, 7.5))
+        if len(key_slots) >= 2:
+            plan.append((s1, 7.5))
 
+        for slot_idx, t_lim in plan:
+            kind, k_val = key_slots[slot_idx]
             try:
-                if kind == "groq":
-                    text = _call_groq(prompt, credential_or_model, timeout_s=per_call_timeout)
-                elif kind == "openrouter":
-                    text = _call_openrouter(prompt, credential_or_model, timeout_s=per_call_timeout)
-                else:
-                    if gemini_config is not None:
-                        resp = gemini_client.models.generate_content(
-                            model=credential_or_model,
-                            contents=prompt,
-                            config=gemini_config,
-                        )
-                    else:
-                        resp = gemini_client.models.generate_content(
-                            model=credential_or_model,
-                            contents=prompt,
-                        )
-                    text = (resp.text or "").strip()
-
-                if text:
-                    return text
-                last_err = ValueError(f"Empty response from {kind}")
+                out = _run_slot(kind, k_val, t_lim)
+                if out and out.strip():
+                    return out.strip()
+                last_err = ValueError(f"Empty response from {kind} key #{slot_idx + 1}")
             except Exception as exc:
                 last_err = exc
-                rem_after = deadline - time.monotonic()
-                if rem_after <= 0.5:
-                    break
-                time.sleep(min(0.25, rem_after))
+                time.sleep(0.02)
 
-        if last_err is not None:
-            raise last_err
-        raise RuntimeError("Timed out while rotating across providers.")
+        if google_key and genai is not None:
+            try:
+                g_client = genai.Client(api_key=google_key)
+                m_name = GEMINI_MODEL or "gemini-2.5-flash"
+                g_cfg = None
+                if genai_types is not None:
+                    try:
+                        g_cfg = genai_types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.3,
+                        )
+                    except Exception:
+                        g_cfg = None
+                resp = g_client.models.generate_content(
+                    model=m_name,
+                    contents=prompt,
+                    config=g_cfg,
+                ) if g_cfg is not None else g_client.models.generate_content(
+                    model=m_name,
+                    contents=prompt,
+                )
+                if resp and getattr(resp, "text", None):
+                    return resp.text.strip()
+            except Exception as exc:
+                last_err = exc
 
-    def _call_llm_batch(batch_n: int, batch_chapters: list[str], start_index: int) -> list[dict]:
-        ch_hint = ", ".join(batch_chapters)
+        raise RuntimeError(f"Fast key failover failed: {last_err}")
+
+    all_chs = chapters_list if chapters_list else ["Chapter 1"]
+    if len(all_chs) <= 2:
+        key1_chapters = list(all_chs)
+        key2_chapters = list(all_chs)
+    elif len(all_chs) <= 4:
+        mid_ch = max(1, len(all_chs) // 2)
+        key1_chapters = all_chs[:mid_ch]
+        key2_chapters = all_chs[mid_ch:]
+    else:
+        key1_chapters = all_chs[:3]
+        key2_chapters = all_chs[3:6]
+    if not key1_chapters:
+        key1_chapters = list(all_chs)
+    if not key2_chapters:
+        key2_chapters = list(key1_chapters)
+
+    def _call_llm_batch(
+        batch_n: int,
+        batch_chapters: list[str],
+        start_index: int,
+        slot_idx: int = 0,
+        avoid_questions: list[str] | None = None,
+    ) -> list[dict]:
+        b_chs = batch_chapters if batch_chapters else ["Chapter 1"]
+        assigned_per_q = [b_chs[i % len(b_chs)] for i in range(batch_n)]
+        q_ch_map = ", ".join(
+            f"q#{start_index + i}->{assigned_per_q[i]}" for i in range(batch_n)
+        )
+        angle_hint = ""
+        if len(b_chs) <= 2:
+            angle_hint = (
+                "Since only 1-2 chapters are selected, vary question angles across definitions, "
+                "protocol mechanics, numerical/analytical calculations, comparisons, and edge cases.\n"
+            )
+        avoid_block = ""
+        if avoid_questions:
+            sample_avoid = [q[:110] for q in avoid_questions[-24:]]
+            avoid_block = (
+                "Do NOT repeat or closely rephrase any of these previously generated questions:\n- "
+                + "\n- ".join(sample_avoid)
+                + "\n"
+            )
         prompt = (
             f"You are a Computer Networks (NES 312) quiz generator.\n"
-            f"Generate EXACTLY {batch_n} questions starting at id {start_index}.\n"
+            f"Generate EXACTLY {batch_n} distinct, non-overlapping questions starting at id {start_index}.\n"
+            f"Assign each question in this batch to its chapter: {q_ch_map}.\n"
+            f"Focus strictly on chapters: {b_chs}.\n"
             f"Difficulty: {diff_norm}. Question type rule: {type_rule}\n"
-            f"Allowed chapters for this batch: {batch_chapters} (spread across {ch_hint}).\n"
-            f"Overall quiz distribution across {q_count} questions: " + ", ".join(per_chapter_targets) + ".\n"
             f"{lang_rule}\n"
+            f"{angle_hint}"
+            f"{avoid_block}"
             "Ground every question strictly in the course context below.\n"
             "Ensure all JSON strings properly escape quotes and backslashes.\n"
-            f"Course Context:\n{context_txt[:8500]}\n\n"
+            f"Course Context:\n{context_txt[:2600]}\n\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
-            '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "...", "explanation": "..."}]}'
+            '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "...", "explanation": "concise technical explanation"}]}'
         )
-        last_err = None
-        for attempt in range(2):
-            current_prompt = prompt if attempt == 0 else (
-                prompt + "\nIMPORTANT: Output strictly valid, syntactically complete JSON only."
-            )
-            raw_text = _invoke_llm(current_prompt)
-            try:
-                parsed = _parse_quiz_json_safely(raw_text)
-                questions = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
-                if isinstance(questions, list) and questions:
-                    return questions
-                last_err = ValueError("Model returned empty quiz questions.")
-            except Exception as exc:
-                last_err = exc
-        raise ValueError(f"Failed to parse quiz JSON from model: {last_err}")
+        raw_text = _invoke_llm(prompt, preferred_slot=slot_idx)
+        parsed = _parse_quiz_json_safely(raw_text)
+        questions = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+        if isinstance(questions, list) and questions:
+            out_items: list[dict] = []
+            for idx_q, q_obj in enumerate(questions):
+                if isinstance(q_obj, dict):
+                    q_copy = dict(q_obj)
+                    if not str(q_copy.get("chapter") or "").strip():
+                        q_copy["chapter"] = assigned_per_q[idx_q % len(assigned_per_q)]
+                    out_items.append(q_copy)
+            return out_items
+        raise ValueError("Model returned empty quiz questions.")
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    batch_size = 8 if q_count >= 16 else (6 if q_count >= 8 else q_count)
+    batch_specs: list[tuple[int, int, int, list[str]]] = []
+    cur_start = 1
+    rem_q = q_count
+    batch_num = 0
+    while rem_q > 0:
+        b_n = min(batch_size, rem_q)
+        slot_for_batch = batch_num % 2
+        chs_for_batch = key1_chapters if slot_for_batch == 0 else key2_chapters
+        batch_specs.append((b_n, cur_start, slot_for_batch, chs_for_batch))
+        cur_start += b_n
+        rem_q -= b_n
+        batch_num += 1
+
+    raw_merged: list[dict] = []
+    if len(batch_specs) == 1:
+        b_n0, s0_b, sl0, chs0 = batch_specs[0]
+        raw_merged = _call_llm_batch(b_n0, chs0, s0_b, slot_idx=sl0)
+    else:
+        batch_results: dict[int, list[dict]] = {}
+        with ThreadPoolExecutor(max_workers=min(4, len(batch_specs))) as pool:
+            fut_map = {
+                pool.submit(_call_llm_batch, b_n, chs_b, s_idx_b, sl_b, None): s_idx_b
+                for b_n, s_idx_b, sl_b, chs_b in batch_specs
+            }
+            for fut in as_completed(fut_map):
+                s_idx_b = fut_map[fut]
+                try:
+                    batch_results[s_idx_b] = fut.result()
+                except Exception:
+                    batch_results[s_idx_b] = []
+        for _, s_idx_b, _, _ in batch_specs:
+            raw_merged.extend(batch_results.get(s_idx_b, []))
 
     collected: list[dict] = []
+    seen_questions: set[str] = set()
+    for item in raw_merged:
+        if len(collected) >= q_count:
+            break
+        if not isinstance(item, dict):
+            continue
+        q_text = str(item.get("question") or "").strip()
+        if len(q_text) < 6:
+            continue
+        norm_q = " ".join(q_text.lower().split())
+        if norm_q in seen_questions:
+            continue
+        seen_questions.add(norm_q)
+        q_type = str(item.get("type") or ("mcq" if type_norm == "mcq" else "solve")).strip().lower()
+        if q_type not in {"mcq", "solve"}:
+            q_type = "mcq" if type_norm == "mcq" else "solve"
+        opts = item.get("options") if isinstance(item.get("options"), list) else []
+        if q_type == "solve":
+            opts = []
+        assigned_ch = str(item.get("chapter") or chapters_list[len(collected) % len(chapters_list)]).strip()
     batch_size = 10
     while len(collected) < q_count:
         remaining = q_count - len(collected)
