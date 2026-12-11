@@ -361,15 +361,35 @@ def generate_quiz(
     lang_rule = "Write ALL questions, options, answers, explanations, and step-by-step solution methods strictly in clear technical English."
     lang_rule = "Write ALL questions, options, answers, explanations, and step-by-step solution methods strictly in clear technical English."
 
-    query_str = f"NES 312 computer networks {', '.join(chapters_list)} {diff_norm} {type_norm}"
-    if mode_norm == "select":
-        chunks = retrieve_context(query_str, top_k=min(10, max(5, len(chapters_list) * 2)))
-        if not chunks:
-            raise ValueError(f"لا توجد مقاطع متوفرة للشابترات: {chapters_list}")
-        context_txt = format_context_blocks(chunks)
-    else:
-        chunks = retrieve_context(query_str, top_k=10)
-        context_txt = format_context_blocks(chunks) if chunks else _load_full_syllabus_text()[:6000]
+    chapter_contexts: dict[str, str] = {}
+    all_chunks_collected = []
+    for ch_label in chapters_list:
+        ch_q = f"{ch_label} computer networks"
+        ch_chunks = retrieve_context(ch_q, top_k=8)
+        # تفضيل المقاطع التي تنتمي فعلاً لنفس الشابتر إن وُجدت وسوم شابتر أو أرقام في النص
+        ch_num_m = re.search(r"(\d+)", ch_label)
+        ch_num_s = ch_num_m.group(1) if ch_num_m else ""
+        filtered_chunks = []
+        if ch_num_s and ch_chunks:
+            for c in ch_chunks:
+                c_str = str(c)
+                has_other_ch = bool(re.search(rf"\b(?:chapter|ch)\s*0*(?!{ch_num_s}\b)[1-9]\d*\b", c_str, flags=re.IGNORECASE))
+                matches_this_ch = bool(re.search(rf"\b(?:chapter|ch)\s*0*{ch_num_s}\b", c_str, flags=re.IGNORECASE))
+                if matches_this_ch and not has_other_ch:
+                    filtered_chunks.append(c)
+                elif not has_other_ch:
+                    filtered_chunks.append(c)
+        chosen_chunks = filtered_chunks if filtered_chunks else ch_chunks
+        if chosen_chunks:
+            chapter_contexts[ch_label] = format_context_blocks(chosen_chunks)
+            all_chunks_collected.extend(chosen_chunks)
+        else:
+            chapter_contexts[ch_label] = ""
+
+    if mode_norm == "select" and not any(chapter_contexts.values()):
+        raise ValueError(f"لا توجد مقاطع متوفرة للشابترات: {chapters_list}")
+
+    context_txt = format_context_blocks(all_chunks_collected) if all_chunks_collected else _load_full_syllabus_text()[:6000]
 
     type_rule = {
         "mcq": "Every question MUST be multiple-choice (type: \"mcq\") with 4 distinct options (A, B, C, D).",
@@ -558,18 +578,25 @@ def generate_quiz(
                 + "\n- ".join(sample_avoid)
                 + "\n"
             )
+        scoped_ctx_parts = []
+        for ch_item in b_chs:
+            c_txt = (chapter_contexts.get(ch_item) or "").strip()
+            if c_txt:
+                scoped_ctx_parts.append(f"[{ch_item} Context]\n{c_txt[:900]}")
+        scoped_context = "\n\n".join(scoped_ctx_parts) if scoped_ctx_parts else context_txt[:1000]
+
         prompt = (
-            f"You are a Computer Networks (NES 312) quiz generator.\n"
+            f"You are a Computer Networks quiz generator.\n"
             f"Generate EXACTLY {batch_n} distinct, non-overlapping questions starting at id {start_index}.\n"
             f"Assign each question in this batch to its chapter: {q_ch_map}.\n"
-            f"Focus strictly on chapters: {b_chs}.\n"
+            f"STRICT RULE: Every question MUST come strictly from the assigned chapter's own material/context. Do NOT pull topics from other chapters.\n"
+            f"Keep questions clean, well-structured, and focused on the chapter's actual content. Keep explanations simple, clear, and concise without repeating text.\n"
             f"Difficulty: {diff_norm}. Question type rule: {type_rule}\n"
             f"{lang_rule}\n"
             f"{angle_hint}"
             f"{avoid_block}"
-            "Ground every question strictly in the course context below.\n"
             "Ensure all JSON strings properly escape quotes and backslashes.\n"
-            f"Course Context:\n{context_txt[:1000]}\n\n"
+            f"Chapter Context:\n{scoped_context[:1800]}\n\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
             '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": _sanitize_quiz_text("...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": _sanitize_quiz_text("...", "explanation": _sanitize_quiz_text("concise technical explanation"}]}')
         raw_text = _invoke_llm(prompt, preferred_slot=slot_idx)
