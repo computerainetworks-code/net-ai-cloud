@@ -1724,7 +1724,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       final scriptPath = '${Directory.current.path}/setup_deps.sh';
       if (await File(scriptPath).exists()) {
-        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 22));
+        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 35));
       }
     } catch (e) {
       debugPrint('Auto dependency setup skipped/error: $e');
@@ -3196,7 +3196,7 @@ Card(
               headers: {'Content-Type': 'application/json'},
               body: payload,
             )
-            .timeout(const Duration(seconds: 22));
+            .timeout(const Duration(seconds: 35));
         resp = candidate;
         if (candidate.statusCode != 404) break;
       }

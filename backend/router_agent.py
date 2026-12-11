@@ -459,7 +459,7 @@ def generate_quiz(
     def _invoke_llm(prompt: str, preferred_slot: int = 0) -> str:
         import time
 
-        deadline = time.monotonic() + 10.5
+        deadline = time.monotonic() + 7.5
         groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
         or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
         g_keys = _split_keys(_get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or ""))
@@ -488,7 +488,7 @@ def generate_quiz(
                 if round_idx >= len(models):
                     continue
                 m_name = models[round_idx]
-                t_call = max(2.0, min(6.5, rem_t))
+                t_call = max(2.0, min(5.0, rem_t))
                 try:
                     if kind == "groq":
                         out = _call_groq_model(prompt, api_key, m_name, timeout_s=t_call)
@@ -559,7 +559,7 @@ def generate_quiz(
             f"{avoid_block}"
             "Ground every question strictly in the course context below.\n"
             "Ensure all JSON strings properly escape quotes and backslashes.\n"
-            f"Course Context:\n{context_txt[:1500]}\n\n"
+            f"Course Context:\n{context_txt[:1000]}\n\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
             '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "...", "explanation": "concise technical explanation"}]}'
         )
@@ -579,7 +579,7 @@ def generate_quiz(
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    batch_size = 7 if q_count >= 16 else (6 if q_count >= 8 else q_count)
+    batch_size = 10 if q_count >= 16 else (6 if q_count >= 8 else q_count)
     batch_specs: list[tuple[int, int, int, list[str]]] = []
     cur_start = 1
     rem_q = q_count
