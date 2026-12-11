@@ -115,6 +115,8 @@ Uint8List _buildWavBytes(List<int> pcmBytes, {int sampleRate = 16000, int channe
   return out.takeBytes();
 }
 
+
+
 class _MessageSegment {
   final bool isMermaid;
   final String content;
@@ -367,6 +369,67 @@ class _SequenceDiagramPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SequenceDiagramPainter oldDelegate) =>
       oldDelegate.seq != seq || oldDelegate.isDark != isDark;
+}
+
+String _cleanQuizDisplayText(String input) {
+  var s = _cleanDisplayText(input);
+  s = s.replaceAll('\ufffd', '');
+  s = s.replaceAll(RegExp(r'[\u0000-\u0008\u000B\u000C\u000E-\u001F]'), ' ');
+  s = s.replaceAll(RegExp(r'[♦•▪◆■□●○★☆►▸▶▼▲❖✦✧⚡]+'), ' ');
+  s = s.replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+  s = s.replaceAll(RegExp(r'step-by-step solution:\s*', caseSensitive: false), '');
+  s = s.replaceAllMapped(RegExp(r'\s+(2\)\s+)'), (m) => '\n' + (m.group(1) ?? ''));
+  s = s.replaceAllMapped(RegExp(r'\s+(3\)\s+)'), (m) => '\n' + (m.group(1) ?? ''));
+  s = s.replaceAllMapped(RegExp(r'\s+(4\)\s+)'), (m) => '\n' + (m.group(1) ?? ''));
+  final lines = s.split('\n');
+  final seen = <String>{};
+  final outLines = <String>[];
+  for (final ln in lines) {
+    final t = ln.trim();
+    if (t.isEmpty) continue;
+    final k = t.toLowerCase();
+    if (!seen.contains(k)) {
+      seen.add(k);
+      outLines.add(t);
+    }
+  }
+  s = outLines.join('\n');
+  s = s.replaceAll(RegExp(r'[ \t]{2,}'), ' ');
+  return s.trim();
+}
+
+Future<String?> _pickLinuxImagePath(String title) async {
+  if (Platform.isLinux) {
+    try {
+      final res = await Process.run('zenity', [
+        '--file-selection',
+        '--title=' + title,
+        '--file-filter=Images | *.png *.jpg *.jpeg *.webp *.gif *.bmp',
+      ]);
+      if (res.exitCode == 0) {
+        final chosen = (res.stdout ?? '').toString().trim();
+        if (chosen.isNotEmpty) {
+          final firstPath = chosen.split('|').first.trim();
+          try { await Process.run('wmctrl', ['-a', 'net_ai_app']); } catch (_) {}
+          try { await Process.run('xdotool', ['search', '--name', 'net_ai_app', 'windowactivate']); } catch (_) {}
+          return firstPath;
+        }
+      }
+      return null;
+    } catch (_) {}
+  }
+  final files = await FilePicker.pickFiles(
+    type: FileType.image,
+    dialogTitle: title,
+  );
+  if (Platform.isLinux) {
+    try { await Process.run('wmctrl', ['-a', 'net_ai_app']); } catch (_) {}
+    try { await Process.run('xdotool', ['search', '--name', 'net_ai_app', 'windowactivate']); } catch (_) {}
+  }
+  if (files != null && files.isNotEmpty) {
+    return files.first.path;
+  }
+  return null;
 }
 
 class _StaticVoiceColorBars extends StatelessWidget {
@@ -1227,9 +1290,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       _msgController.selection = TextSelection.fromPosition(
         TextPosition(offset: _msgController.text.length),
       );
-      if (!_isSending) {
-        await _sendMessage();
-      }
     }
   }
 
@@ -1382,16 +1442,11 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
     await Future<void>.delayed(Duration.zero);
     if (!mounted) return;
-    final files = await FilePicker.pickFiles(
-      type: FileType.image,
-      dialogTitle: _t('اختر صورة من الجهاز', 'Select an image from device'),
+    final pickedPath = await _pickLinuxImagePath(
+      _t('اختر صورة من الجهاز', 'Select an image from device'),
     );
-    if (files != null && files.isNotEmpty) {
-      final selectedPaths = files
-          .map((f) => f.path)
-          .whereType<String>()
-          .where((p) => p.isNotEmpty);
-      _addImagesToMessage(selectedPaths);
+    if (pickedPath != null && pickedPath.trim().isNotEmpty) {
+      _addImagesToMessage([pickedPath.trim()]);
     }
   }
 
@@ -1724,7 +1779,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       final scriptPath = '${Directory.current.path}/setup_deps.sh';
       if (await File(scriptPath).exists()) {
-        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 35));
+        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 75));
       }
     } catch (e) {
       debugPrint('Auto dependency setup skipped/error: $e');
@@ -2286,12 +2341,12 @@ Card(
                   final idx = entry.key;
                   final q = entry.value as Map;
                   final qType = (q['type'] ?? 'mcq').toString();
-                  final qText = _cleanMathText((q['question'] ?? '').toString());
+                  final qText = _cleanQuizDisplayText((q['question'] ?? '').toString());
                   final chLabel = (q['chapter'] ?? '').toString();
-                  final ansText = _cleanMathText((q['answer'] ?? '').toString());
-                  final expText = _cleanMathText((q['explanation'] ?? '').toString());
+                  final ansText = _cleanQuizDisplayText((q['answer'] ?? '').toString());
+                  final expText = _cleanQuizDisplayText((q['explanation'] ?? '').toString());
                   final opts =
-                      ((q['options'] as List?) ?? const []).map((e) => _cleanMathText(e.toString())).toList();
+                      ((q['options'] as List?) ?? const []).map((e) => _cleanQuizDisplayText(e.toString())).toList();
                   final chosen = _selectedMcqAnswers[idx];
                   final revealed = _revealedAnswers.contains(idx);
 
@@ -3154,7 +3209,7 @@ Card(
 
     try {
       List<int>? chapters;
-      if (_quizChaptersMode == 'specific') {
+      if (_quizChaptersMode == 'select') {
         final raw = _quizChaptersCtrl.text.trim();
         final nums = RegExp(r'\d+')
             .allMatches(raw)
@@ -3196,7 +3251,7 @@ Card(
               headers: {'Content-Type': 'application/json'},
               body: payload,
             )
-            .timeout(const Duration(seconds: 35));
+            .timeout(const Duration(seconds: 75));
         resp = candidate;
         if (candidate.statusCode != 404) break;
       }
@@ -3316,7 +3371,7 @@ Card(
     await _dispatchQuestion(
       text: text,
       imagePaths: imgs,
-      appendUserBubble: false,
+      appendUserBubble: true,
     );
   }
 
