@@ -375,7 +375,27 @@ def generate_quiz(
                 return val
         return ""
 
-    def _call_groq(prompt: str, api_key: str, timeout_s: float = 18.0) -> str:
+    GROQ_MODELS = [
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "qwen/qwen3-32b",
+    ]
+    OPENROUTER_MODELS = [
+        "google/gemini-2.5-flash",
+        "qwen/qwen3-32b",
+        "meta-llama/llama-3.3-70b-instruct:free",
+    ]
+    GEMINI_MODELS = [
+        m for m in [
+            (GEMINI_MODEL or "").strip(),
+            "gemini-3.5-flash",
+            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+        ] if m
+    ]
+
+    def _call_groq_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 9.0) -> str:
         r = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers={
@@ -383,7 +403,7 @@ def generate_quiz(
                 "Content-Type": "application/json",
             },
             json={
-                "model": "llama-3.3-70b-versatile",
+                "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
                 "temperature": 0.3,
@@ -393,7 +413,7 @@ def generate_quiz(
         r.raise_for_status()
         return (r.json()["choices"][0]["message"]["content"] or "").strip()
 
-    def _call_openrouter(prompt: str, api_key: str, timeout_s: float = 18.0) -> str:
+    def _call_openrouter_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 9.0) -> str:
         r = requests.post(
             "https://openrouter.ai/api/v1/chat/completions",
             headers={
@@ -401,20 +421,38 @@ def generate_quiz(
                 "Content-Type": "application/json",
             },
             json={
-                "model": "google/gemini-2.5-flash",
+                "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
+                "temperature": 0.3,
             },
             timeout=timeout_s,
         )
         r.raise_for_status()
         return (r.json()["choices"][0]["message"]["content"] or "").strip()
 
-    def _split_keys(raw_val: str) -> list[str]:
-        if not raw_val:
-            return []
-        parts = [x.strip() for x in raw_val.replace("\n", ",").replace(";", ",").split(",")]
-        return [x for x in parts if x]
+    def _call_gemini_model(prompt: str, api_key: str, model_name: str) -> str:
+        if genai is None:
+            raise RuntimeError("google.genai SDK not available")
+        g_client = genai.Client(api_key=api_key)
+        g_cfg = None
+        if genai_types is not None:
+            try:
+                g_cfg = genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.3,
+                )
+            except Exception:
+                g_cfg = None
+        resp = (
+            g_client.models.generate_content(model=model_name, contents=prompt, config=g_cfg)
+            if g_cfg is not None
+            else g_client.models.generate_content(model=model_name, contents=prompt)
+        )
+        txt_out = (getattr(resp, "text", None) or "").strip()
+        if not txt_out:
+            raise ValueError(f"Empty response from Gemini model {model_name}")
+        return txt_out
 
     def _split_keys(raw_val: str) -> list[str]:
         if not raw_val:
@@ -423,78 +461,47 @@ def generate_quiz(
         return [x for x in parts if x]
 
     def _invoke_llm(prompt: str, preferred_slot: int = 0) -> str:
-        import time
-
         groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
         or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
-        google_key = _get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or "").strip()
+        g_keys = _split_keys(_get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or ""))
 
-        key_slots: list[tuple[str, str]] = []
-        for gk in groq_keys:
-            key_slots.append(("groq", gk))
-        for ok in or_keys:
-            key_slots.append(("openrouter", ok))
+        # نبني قائمة مزوّدات مرتبة تبدأ من المزوّد المقابل لـ preferred_slot لتوزيع الحمل بين المفاتيح الثلاثة
+        provider_pools: list[tuple[str, str, list[str]]] = []
+        for k in groq_keys:
+            provider_pools.append(("groq", k, GROQ_MODELS))
+        for k in or_keys:
+            provider_pools.append(("openrouter", k, OPENROUTER_MODELS))
+        for k in g_keys:
+            provider_pools.append(("google", k, list(dict.fromkeys(GEMINI_MODELS))))
 
-        if not key_slots and not google_key:
+        if not provider_pools:
             raise RuntimeError("No LLM API key configured.")
 
-        def _run_slot(kind: str, api_key: str, timeout_s: float) -> str:
-            t_s = max(2.0, float(timeout_s))
-            if kind == "groq":
-                return _call_groq(prompt, api_key, timeout_s=t_s)
-            if kind == "openrouter":
-                return _call_openrouter(prompt, api_key, timeout_s=t_s)
-            raise ValueError(f"Unknown provider: {kind}")
+        n_pools = len(provider_pools)
+        start_idx = preferred_slot % n_pools
+        ordered_pools = provider_pools[start_idx:] + provider_pools[:start_idx]
 
         last_err: Exception | None = None
+        # نحاول أولاً الأحدث/الأساسي لكل مفتاح بسرعة، ثم ننتقل للموديلات البديلة عند 503 أو ضغط
+        for round_idx in range(max(len(GROQ_MODELS), len(OPENROUTER_MODELS), len(GEMINI_MODELS))):
+            for kind, api_key, models in ordered_pools:
+                if round_idx >= len(models):
+                    continue
+                m_name = models[round_idx]
+                try:
+                    if kind == "groq":
+                        out = _call_groq_model(prompt, api_key, m_name, timeout_s=8.5)
+                    elif kind == "openrouter":
+                        out = _call_openrouter_model(prompt, api_key, m_name, timeout_s=8.5)
+                    else:
+                        out = _call_gemini_model(prompt, api_key, m_name)
+                    if out and out.strip():
+                        return out.strip()
+                except Exception as exc:
+                    last_err = exc
+                    continue
 
-        # خطة سريعة مباشرة لتقليل زمن الانتظار الإجمالي
-        s0 = 0 if len(key_slots) == 1 else (preferred_slot % len(key_slots))
-        s1 = (s0 + 1) % len(key_slots) if len(key_slots) >= 2 else s0
-        plan: list[tuple[int, float]] = []
-        if len(key_slots) >= 1:
-            plan.append((s0, 7.5))
-        if len(key_slots) >= 2:
-            plan.append((s1, 7.5))
-
-        for slot_idx, t_lim in plan:
-            kind, k_val = key_slots[slot_idx]
-            try:
-                out = _run_slot(kind, k_val, t_lim)
-                if out and out.strip():
-                    return out.strip()
-                last_err = ValueError(f"Empty response from {kind} key #{slot_idx + 1}")
-            except Exception as exc:
-                last_err = exc
-                time.sleep(0.02)
-
-        if google_key and genai is not None:
-            try:
-                g_client = genai.Client(api_key=google_key)
-                m_name = GEMINI_MODEL or "gemini-2.5-flash"
-                g_cfg = None
-                if genai_types is not None:
-                    try:
-                        g_cfg = genai_types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.3,
-                        )
-                    except Exception:
-                        g_cfg = None
-                resp = g_client.models.generate_content(
-                    model=m_name,
-                    contents=prompt,
-                    config=g_cfg,
-                ) if g_cfg is not None else g_client.models.generate_content(
-                    model=m_name,
-                    contents=prompt,
-                )
-                if resp and getattr(resp, "text", None):
-                    return resp.text.strip()
-            except Exception as exc:
-                last_err = exc
-
-        raise RuntimeError(f"Fast key failover failed: {last_err}")
+        raise RuntimeError(f"All keys and fallback models failed: {last_err}")
 
     all_chs = chapters_list if chapters_list else ["Chapter 1"]
     if len(all_chs) <= 2:
