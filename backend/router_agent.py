@@ -1,3 +1,16 @@
+
+import re as _re_qclean
+
+def _sanitize_quiz_text(val: str) -> str:
+    if not val:
+        return ""
+    s = str(val)
+    s = s.replace("\ufffd", "")
+    s = _re_qclean.sub(r"[♦•▪◆■□●○★☆►▸▶▼▲❖✦✧⚡]+", " ", s)
+    s = _re_qclean.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", s)
+    s = _re_qclean.sub(r"[ \t]+", " ", s)
+    return s.strip()
+
 from pathlib import Path
 import re
 from math_tools import (
@@ -207,8 +220,8 @@ def answer_question(question: str, top_k: int = 4, history: list[dict] | None = 
     if syllabus_text and "NES_312_SYLLABUS" not in source_ids:
         source_ids.insert(0, "NES_312_SYLLABUS")
     return {
-        "question": question,
-        "answer": answer,
+        "question": _sanitize_quiz_text(question),
+        "answer": _sanitize_quiz_text(answer),
         "sources": source_ids,
         "math_used": math_text or None,
     }
@@ -558,7 +571,7 @@ def generate_quiz(
             "Ensure all JSON strings properly escape quotes and backslashes.\n"
             f"Course Context:\n{context_txt[:1000]}\n\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
-            '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "...", "explanation": "concise technical explanation"}]}'
+            '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": _sanitize_quiz_text("...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": _sanitize_quiz_text("...", "explanation": _sanitize_quiz_text("concise technical explanation"}]}')
         )
         raw_text = _invoke_llm(prompt, preferred_slot=slot_idx)
         parsed = _parse_quiz_json_safely(raw_text)
@@ -681,10 +694,10 @@ def generate_quiz(
                 "id": len(collected) + 1,
                 "chapter": assigned_ch,
                 "type": q_type,
-                "question": q_text,
+                "question": _sanitize_quiz_text(q_text),
                 "options": opts,
-                "answer": str(item.get("answer") or "").strip(),
-                "explanation": str(item.get("explanation") or "").strip(),
+                "answer": _sanitize_quiz_text(str(item.get("answer") or "").strip()),
+                "explanation": _sanitize_quiz_text(str(item.get("explanation") or "").strip()),
             })
 
     ctx_lines = [ln.strip() for ln in (context_txt or "").splitlines() if len(ln.strip()) > 25]
@@ -810,10 +823,10 @@ def generate_quiz(
             "id": q_num,
             "chapter": ch_fb,
             "type": q_type_fb,
-            "question": q_txt_fb,
+            "question": _sanitize_quiz_text(q_txt_fb),
             "options": opts_fb,
-            "answer": ans_fb,
-            "explanation": exp_fb,
+            "answer": _sanitize_quiz_text(ans_fb),
+            "explanation": _sanitize_quiz_text(exp_fb),
         })
 
     return {
