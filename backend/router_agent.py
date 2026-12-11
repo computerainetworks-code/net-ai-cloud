@@ -727,75 +727,58 @@ def generate_quiz(
             })
 
     ctx_lines = [ln.strip() for ln in (context_txt or "").splitlines() if len(ln.strip()) > 25]
-    idx_fb = 0
-    import re as _re_clean
-
-    def _clean_line(raw: str) -> str:
-        s = _re_clean.sub(r"https?://\S+|www\.\S+", " ", raw or "")
-        s = _re_clean.sub(r"\b[\w\-.]+\.(?:pdf|pptx?|docx?|txt|md)(?:_p\d+)?(?:_c\d+)?\b", " ", s, flags=_re_clean.IGNORECASE)
-        s = _re_clean.sub(r"(?:المصدر|Source)\s*[:：]\s*[^\n]+", " ", s, flags=_re_clean.IGNORECASE)
-        s = _re_clean.sub(r"[♦•▪◆■□●○★☆►▸▶▼▲]+", " ", s)
-        s = _re_clean.sub(r"\s+", " ", s).strip(" -–—:;,.?؟!\t\r\n")
-        if len(s) < 35 or len(s) > 165:
-            return ""
-        low = s.lower()
-        blocked = (
-            "syllabus", "table of contents", "jordan university of science",
-            "chapter 1 computer networks and the internet 1", "1.1.1 a nuts-and-bolts",
-        )
-        if any(b in low for b in blocked):
-            return ""
-        alpha = sum(ch.isalpha() for ch in s)
-        digits = sum(ch.isdigit() for ch in s)
-        if alpha < 25 or (digits / max(1, len(s))) > 0.18:
-            return ""
-        return s
-
-    clean_notes: list[str] = []
-    for ln in (context_txt or "").splitlines():
-        cl = _clean_line(ln)
-        if cl and cl not in clean_notes:
-            clean_notes.append(cl)
-        if len(clean_notes) >= 20:
-            break
-
-    def _extract_chapter_lines(ch_label: str) -> list[str]:
-        import re as _re_ch
-        raw_c = chapter_contexts.get(ch_label) or context_txt or ''
-        out: list[str] = []
-        for ln in raw_c.splitlines():
-            s = _re_ch.sub(r'https?://\S+|www\.\S+', ' ', ln)
-            s = _re_ch.sub(r'\b[\w\-.]+\.(?:pdf|pptx?|docx?|txt|md)(?:_p\d+)?(?:_c\d+)?\b', ' ', s, flags=_re_ch.IGNORECASE)
-            s = _re_ch.sub(r'(?:المصدر|Source)\s*[:：]\s*[^\n]+', ' ', s, flags=_re_ch.IGNORECASE)
-            s = _re_ch.sub(r'[♦•▪◆■□●○★☆►▸▶▼▲]+', ' ', s)
-            s = _re_ch.sub(r'\s+', ' ', s).strip(' -–—:;,.?؟!\t\r\n')
-            if 35 <= len(s) <= 170 and sum(c.isalpha() for c in s) >= 22:
-                if s not in out:
-                    out.append(s)
-        return out
+    def _extract_chapter_points(ch_label: str) -> list[str]:
+        import re as _re_pt
+        raw_src = (chapter_contexts.get(ch_label) if 'chapter_contexts' in locals() else '') or context_txt or ''
+        if len(raw_src.strip()) < 120:
+            _m_ch = _re_pt.search(r'(\d+)', ch_label)
+            _ch_num = _m_ch.group(1) if _m_ch else ''
+            _raw_dir = Path(__file__).resolve().parent.parent / 'database' / 'raw_materials'
+            if _raw_dir.exists() and _ch_num:
+                for _f in sorted(_raw_dir.glob('*')):
+                    if _re_pt.search(rf'ch(?:apter)?[_\s-]*0*{_ch_num}\b', _f.name, flags=_re_pt.IGNORECASE):
+                        try:
+                            raw_src += '\n' + _f.read_text(encoding='utf-8', errors='ignore')[:4000]
+                        except Exception:
+                            pass
+        chunks_raw = _re_pt.split(r'[\n\r]+|(?<=[.!?؟۔])\s+', raw_src)
+        points: list[str] = []
+        for seg in chunks_raw:
+            s = _re_pt.sub(r'https?://\S+|www\.\S+', ' ', seg)
+            s = _re_pt.sub(r'\b[\w\-.]+\.(?:pdf|pptx?|docx?|txt|md)(?:_p\d+)?(?:_c\d+)?\b', ' ', s, flags=_re_pt.IGNORECASE)
+            s = _re_pt.sub(r'(?:المصدر|Source)\s*[:：]\s*[^\n]+', ' ', s, flags=_re_pt.IGNORECASE)
+            s = _re_pt.sub(r'[♦•▪◆■□●○★☆►▸▶▼▲]+', ' ', s)
+            s = _re_pt.sub(r'\s+', ' ', s).strip(' -–—:;,.?؟!\t\r\n')
+            if len(s) > 150:
+                s = s[:147].rsplit(' ', 1)[0].strip() + '...'
+            if len(s) >= 18 and sum(ch.isalnum() for ch in s) >= 10:
+                if s not in points:
+                    points.append(s)
+        return points
 
     idx_fb = 0
     while len(collected) < q_count:
         q_num = len(collected) + 1
         ch_fb = chapters_list[len(collected) % len(chapters_list)]
-        ch_lines = _extract_chapter_lines(ch_fb)
-        topic_line = ch_lines[idx_fb % len(ch_lines)] if ch_lines else f'Key concepts from {ch_fb}'
+        ch_pts = _extract_chapter_points(ch_fb)
+        pt = ch_pts[idx_fb % len(ch_pts)] if ch_pts else f'Topic covered in {ch_fb}'
+        other_pt = ch_pts[(idx_fb + 1) % len(ch_pts)] if len(ch_pts) > 1 else f'Another point in {ch_fb}'
         idx_fb += 1
         q_type_fb = 'mcq' if (type_norm == 'mcq' or (type_norm == 'mixed' and q_num % 2 == 1)) else 'solve'
         if q_type_fb == 'mcq':
-            q_txt_fb = f'According to {ch_fb}, which choice best matches: {topic_line}?'
+            q_txt_fb = f'In {ch_fb}, what is true about: {pt}?'
             opts_fb = [
-                f'A) {topic_line}',
-                f'B) A concept unrelated to {ch_fb}',
-                f'C) The opposite behavior of {topic_line}',
-                'D) None of the given statements',
+                f'A) {pt}',
+                f'B) {other_pt}',
+                f'C) It does not apply to {ch_fb}',
+                'D) None of the above',
             ]
-            ans_fb = f'A) {topic_line}'
+            ans_fb = f'A) {pt}'
         else:
-            q_txt_fb = f'From {ch_fb}, explain clearly: {topic_line}.'
+            q_txt_fb = f'In {ch_fb}, explain briefly: {pt}'
             opts_fb = []
-            ans_fb = topic_line
-        exp_fb = f'Based on {ch_fb}: {topic_line}.'
+            ans_fb = pt
+        exp_fb = f'{ch_fb} summary: {pt}'
         collected.append({
             'id': q_num,
             'chapter': ch_fb,
