@@ -600,7 +600,7 @@ def generate_quiz(
     else:
         batch_results: dict[int, list[dict]] = {}
         import time as _t_mod
-                import time as _t_mod
+        import time as _t_mod
         _q_budget = 8.0 if q_count <= 5 else (11.0 if q_count <= 10 else (14.0 if q_count <= 20 else 16.0))
         _quiz_start = _t_mod.monotonic()
         _quiz_deadline = _quiz_start + _q_budget
