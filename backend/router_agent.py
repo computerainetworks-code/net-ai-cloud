@@ -759,100 +759,51 @@ def generate_quiz(
         if len(clean_notes) >= 20:
             break
 
-    technical_cases = [
-        (
-            "TCP Congestion Control & Window Dynamics",
-            "A TCP Reno sender has MSS = 1460 bytes, RTT = 100 ms, and cwnd = 32 KB when it receives 3 duplicate ACKs. Explain how cwnd and ssthresh update upon fast recovery, how congestion avoidance behaves per RTT, and how frequent packet loss every 6 RTTs affects effective throughput.",
-            [
-                "A) ssthresh = 16 KB, cwnd enters fast recovery around ssthresh + 3*MSS then grows ~1 MSS/RTT in congestion avoidance; periodic loss caps window growth",
-                "B) cwnd drops to 0 bytes permanently until a 10-second timeout expires and disables duplicate ACK detection",
-                "C) cwnd doubles every RTT even after 3 duplicate ACKs while ssthresh is ignored",
-                "D) Fast recovery converts TCP into an unacknowledged UDP stream with no sequence tracking",
-            ],
-            "A) ssthresh = 16 KB, cwnd enters fast recovery around ssthresh + 3*MSS then grows ~1 MSS/RTT in congestion avoidance; periodic loss caps window growth",
-            "Step-by-step solution: 1) On triple duplicate ACK, multiplicative decrease sets ssthresh = max(2*MSS, cwnd/2) = 16 KB (from 32 KB). 2) Fast recovery inflates cwnd to ssthresh + 3*MSS (~20.38 KB) and adds 1 MSS per extra dup ACK, then resets cwnd = ssthresh upon new ACK. 3) During congestion avoidance, cwnd increases linearly (~1 MSS per RTT); frequent losses every 6 RTTs keep cwnd well below peak BDP.",
-        ),
-        (
-            "CIDR Subnetting & Longest-Prefix Matching",
-            "A router contains two forwarding entries: 192.168.16.0/20 -> Interface A and 192.168.22.0/23 -> Interface B. Determine which interface receives a packet addressed to 192.168.23.14, calculate usable hosts in a /27 subnet, and explain why longest-prefix matching is required.",
-            [
-                "A) Interface B (/23) wins via longest-prefix match (23 > 20 bits); a /27 subnet provides 30 usable host addresses (2^5 - 2)",
-                "B) Interface A (/20) always wins because 16 < 22; a /27 subnet provides 32 usable host addresses",
-                "C) Interface B (/23) wins only because 192.168.23.14 is outside /20; a /27 subnet provides 62 usable host addresses",
-                "D) The packet is dropped because overlapping CIDR prefixes are invalid in routing tables",
-            ],
-            "A) Interface B (/23) wins via longest-prefix match (23 > 20 bits); a /27 subnet provides 30 usable host addresses (2^5 - 2)",
-            "Step-by-step solution: 1) 192.168.22.0/23 spans 192.168.22.0–192.168.23.255, matching 192.168.23.14; 192.168.16.0/20 spans 192.168.16.0–192.168.31.255 and also matches. 2) Longest-prefix match selects /23 (23 bits > 20 bits) for more specific routing. 3) For /27, host bits = 32 - 27 = 5, giving 2^5 - 2 = 30 usable host IPs.",
-        ),
-        (
-            "Packet Delay Components & Stop-and-Wait Utilization",
-            "Consider a 10 Mbps point-to-point link with one-way propagation delay d_prop = 40 ms and 1250-byte frames (10,000 bits). Compute transmission delay, round-trip frame cycle time (ignoring ACK size and processing delay), and Stop-and-Wait link utilization.",
-            [
-                "A) d_trans = 1.0 ms, cycle = 81 ms, utilization U = 1 / (1 + 2*40/1) ≈ 0.0123 (1.23%)",
-                "B) d_trans = 40.0 ms, cycle = 41 ms, utilization U = 40 / 41 ≈ 0.976 (97.6%)",
-                "C) d_trans = 1.0 ms, cycle = 41 ms, utilization U = 1 / 41 ≈ 0.0244 (2.44%)",
-                "D) d_trans = 10.0 ms, cycle = 90 ms, utilization U = 10 / 90 ≈ 0.111 (11.1%)",
-            ],
-            "A) d_trans = 1.0 ms, cycle = 81 ms, utilization U = 1 / (1 + 2*40/1) ≈ 0.0123 (1.23%)",
-            "Step-by-step solution: 1) d_trans = L / R = 10,000 bits / (10 * 10^6 bps) = 1.0 ms. 2) With 2*d_prop = 80 ms round-trip propagation, total cycle time before the next frame starts is d_trans + 2*d_prop = 81 ms. 3) Utilization U = d_trans / (d_trans + 2*d_prop) = 1 / 81 ≈ 0.0123; pipelining is needed to raise utilization.",
-        ),
-        (
-            "NAT Port Translation & Transport Demultiplexing",
-            "A host at 10.0.0.15 behind a NAPT gateway (public IP 203.0.113.9) opens two concurrent TCP connections to 93.184.216.34:443 from local ports 51201 and 51202. Explain how the NAT table demultiplexes returning segments and maintains socket isolation.",
-            [
-                "A) NAT allocates distinct external ports (e.g., 60001 and 60002) on 203.0.113.9 and translates destination IP/port back on inbound packets",
-                "B) NAT assigns two separate public IPv4 addresses from the server's subnet to the client host",
-                "C) TCP demultiplexing ignores source and destination ports and uses only Ethernet frame length",
-                "D) NAT merges both TCP byte streams into a single sequence number space without port mapping",
-            ],
-            "A) NAT allocates distinct external ports (e.g., 60001 and 60002) on 203.0.113.9 and translates destination IP/port back on inbound packets",
-            "Step-by-step solution: 1) Outbound segments have distinct (10.0.0.15:51201) and (10.0.0.15:51202) endpoints. 2) NAPT maps each to a unique external port on 203.0.113.9 (e.g., :60001 and :60002) in its translation table. 3) Returning segments arrive at port 60001 or 60002 and are rewritten to the matching internal IP and port.",
-        ),
-        (
-            "DNS Lookup & HTTP Connection RTT Overhead",
-            "A client with a cold DNS cache resolves a hostname (1 RTT) and retrieves a small object over non-persistent HTTP/1.0 with a 1-RTT TCP handshake. Trace the RTT sequence before data transfer starts and explain how DNS caching and persistent connections reduce latency.",
-            [
-                "A) 1 RTT for DNS resolution + 1 RTT for TCP 3-way handshake = 2 RTTs before object fetch completes its handshake; caching and persistence amortize RTTs",
-                "B) 0 RTTs because DNS responses are piggybacked inside the initial TCP SYN segment to the origin server",
-                "C) 5 RTTs for every single image even when DNS is cached and HTTP keep-alive is enabled",
-                "D) DNS resolution happens after the TCP FIN packet closes the connection",
-            ],
-            "A) 1 RTT for DNS resolution + 1 RTT for TCP 3-way handshake = 2 RTTs before object fetch completes its handshake; caching and persistence amortize RTTs",
-            "Step-by-step solution: 1) The client first queries DNS to obtain the target IP address (1 RTT). 2) Only after IP resolution can the client initiate the TCP handshake (1 additional RTT, reaching 2 RTTs). 3) DNS caching avoids repeated lookups, while persistent HTTP connections reuse an open TCP connection across multiple requests.",
-        ),
-    ]
+    def _extract_chapter_lines(ch_label: str) -> list[str]:
+        import re as _re_ch
+        raw_c = chapter_contexts.get(ch_label) or context_txt or ''
+        out: list[str] = []
+        for ln in raw_c.splitlines():
+            s = _re_ch.sub(r'https?://\S+|www\.\S+', ' ', ln)
+            s = _re_ch.sub(r'\b[\w\-.]+\.(?:pdf|pptx?|docx?|txt|md)(?:_p\d+)?(?:_c\d+)?\b', ' ', s, flags=_re_ch.IGNORECASE)
+            s = _re_ch.sub(r'(?:المصدر|Source)\s*[:：]\s*[^\n]+', ' ', s, flags=_re_ch.IGNORECASE)
+            s = _re_ch.sub(r'[♦•▪◆■□●○★☆►▸▶▼▲]+', ' ', s)
+            s = _re_ch.sub(r'\s+', ' ', s).strip(' -–—:;,.?؟!\t\r\n')
+            if 35 <= len(s) <= 170 and sum(c.isalpha() for c in s) >= 22:
+                if s not in out:
+                    out.append(s)
+        return out
 
     idx_fb = 0
     while len(collected) < q_count:
         q_num = len(collected) + 1
         ch_fb = chapters_list[len(collected) % len(chapters_list)]
-        q_type_fb = "mcq" if (type_norm == "mcq" or (type_norm == "mixed" and q_num % 2 == 1)) else "solve"
-        case_topic, case_prompt, case_opts, case_ans, case_sol = technical_cases[idx_fb % len(technical_cases)]
-        note_tag = f" [Ref: {clean_notes[idx_fb % len(clean_notes)][:105]}]" if clean_notes else ""
+        ch_lines = _extract_chapter_lines(ch_fb)
+        topic_line = ch_lines[idx_fb % len(ch_lines)] if ch_lines else f'Key concepts from {ch_fb}'
         idx_fb += 1
-
-        if q_type_fb == "mcq":
-            q_txt_fb = f"[{diff_norm.upper()} | {ch_fb} - {case_topic}] {case_prompt}{note_tag}"
-            opts_fb = case_opts
-            ans_fb = case_ans
-            exp_fb = case_sol
+        q_type_fb = 'mcq' if (type_norm == 'mcq' or (type_norm == 'mixed' and q_num % 2 == 1)) else 'solve'
+        if q_type_fb == 'mcq':
+            q_txt_fb = f'According to {ch_fb}, which choice best matches: {topic_line}?'
+            opts_fb = [
+                f'A) {topic_line}',
+                f'B) A concept unrelated to {ch_fb}',
+                f'C) The opposite behavior of {topic_line}',
+                'D) None of the given statements',
+            ]
+            ans_fb = f'A) {topic_line}'
         else:
-            q_txt_fb = (
-                f"[{diff_norm.upper()} | {ch_fb} - {case_topic}] {case_prompt}{note_tag} "
-                "Show explicit steps and reasoning."
-            )
+            q_txt_fb = f'From {ch_fb}, explain clearly: {topic_line}.'
             opts_fb = []
-            ans_fb = case_ans
-            exp_fb = case_sol
-
+            ans_fb = topic_line
+        exp_fb = f'Based on {ch_fb}: {topic_line}.'
         collected.append({
-            "id": q_num,
-            "chapter": ch_fb,
-            "type": q_type_fb,
-            "question": _sanitize_quiz_text(q_txt_fb),
-            "options": opts_fb,
-            "answer": _sanitize_quiz_text(ans_fb),
-            "explanation": _sanitize_quiz_text(exp_fb),
+            'id': q_num,
+            'chapter': ch_fb,
+            'type': q_type_fb,
+            'question': _sanitize_quiz_text(q_txt_fb),
+            'options': opts_fb,
+            'answer': _sanitize_quiz_text(ans_fb),
+            'explanation': _sanitize_quiz_text(exp_fb),
         })
 
     return {
