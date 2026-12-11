@@ -430,16 +430,10 @@ def generate_quiz(
         google_key = _get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or "").strip()
 
         key_slots: list[tuple[str, str]] = []
-        if len(groq_keys) >= 2:
-            key_slots = [("groq", groq_keys[0]), ("groq", groq_keys[1])]
-        elif len(groq_keys) == 1 and len(or_keys) >= 1:
-            key_slots = [("groq", groq_keys[0]), ("openrouter", or_keys[0])]
-        elif len(groq_keys) == 1:
-            key_slots = [("groq", groq_keys[0])]
-        elif len(or_keys) >= 2:
-            key_slots = [("openrouter", or_keys[0]), ("openrouter", or_keys[1])]
-        elif len(or_keys) == 1:
-            key_slots = [("openrouter", or_keys[0])]
+        for gk in groq_keys:
+            key_slots.append(("groq", gk))
+        for ok in or_keys:
+            key_slots.append(("openrouter", ok))
 
         if not key_slots and not google_key:
             raise RuntimeError("No LLM API key configured.")
