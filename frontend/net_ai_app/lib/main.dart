@@ -1262,7 +1262,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               'lang': widget.isArabic ? 'ar' : 'en',
             }),
           )
-          .timeout(const Duration(seconds: 16));
+          .timeout(const Duration(seconds: 45));
 
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body);
@@ -1390,7 +1390,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     try {
       final resp = await http
           .get(Uri.parse('${widget.backendUrl}/health'))
-          .timeout(const Duration(seconds: 16));
+          .timeout(const Duration(seconds: 45));
       if (!mounted) return;
       setState(() => _isConnected = resp.statusCode == 200);
     } catch (_) {
@@ -1608,7 +1608,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 16));
+          .timeout(const Duration(seconds: 45));
 
       if (!mounted) return;
       if (resp.statusCode == 200) {
@@ -1779,7 +1779,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       final scriptPath = '${Directory.current.path}/setup_deps.sh';
       if (await File(scriptPath).exists()) {
-        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 16));
+        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 45));
       }
     } catch (e) {
       debugPrint('Auto dependency setup skipped/error: $e');
@@ -1894,7 +1894,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             '-g',
             url,
           ],
-        ).timeout(const Duration(seconds: 16));
+        ).timeout(const Duration(seconds: 45));
 
         if (res.exitCode == 0) {
           final lines = res.stdout
@@ -1988,7 +1988,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         );
       });
 
-      Future<void>.delayed(const Duration(seconds: 12), () {
+      Future<void>.delayed(const Duration(seconds: 45), () {
         if (!mounted || settled || _vlcController != ctrl) return;
         if (!ctrl.value.isPlaying) {
           setState(() {
@@ -3251,7 +3251,7 @@ Card(
               headers: {'Content-Type': 'application/json'},
               body: payload,
             )
-            .timeout(const Duration(seconds: 16));
+            .timeout(const Duration(seconds: 45));
         resp = candidate;
         if (candidate.statusCode != 404) break;
       }

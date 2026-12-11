@@ -364,7 +364,7 @@ def generate_quiz(
     for ch_label in chapters_list:
         ch_num_m = re.search(r"(\d+)", ch_label)
         ch_num_s = ch_num_m.group(1) if ch_num_m else ""
-        ch_chunks = retrieve_context(f"{ch_label} computer networks", top_k=4)
+        ch_chunks = retrieve_context(f"{ch_label} computer networks", top_k=2)
         strict_chunks = []
         if ch_num_s and ch_chunks:
             for c in ch_chunks:
@@ -468,7 +468,7 @@ def generate_quiz(
         return [x for x in parts if x]
 
     def _invoke_llm(prompt: str, preferred_slot: int = 0) -> str:
-        deadline = time.monotonic() + 5.5
+        deadline = time.monotonic() + 4.5
         groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
         or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
         g_keys = _split_keys(_get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or ""))
@@ -494,7 +494,7 @@ def generate_quiz(
                 rem_t = deadline - time.monotonic()
                 if rem_t <= 1.2:
                     break
-                t_call = max(1.8, min(4.2, rem_t))
+                t_call = max(1.5, min(3.5, rem_t))
                 try:
                     if kind == "groq":
                         out = _call_groq_model(prompt, api_key, m_name, timeout_s=t_call)
@@ -584,7 +584,7 @@ def generate_quiz(
     collected: list[dict] = []
     seen_questions: set[str] = set()
 
-    batch_size = 15 if q_count >= 20 else (10 if q_count >= 8 else q_count)
+    batch_size = 30 if q_count >= 20 else (10 if q_count >= 8 else q_count)
     batch_specs: list[tuple[int, int, int, list[str]]] = []
     cur_start = 1
     rem_q = q_count
@@ -611,7 +611,7 @@ def generate_quiz(
                 pool.submit(_call_llm_batch, b_n, chs_b, s_idx_b, sl_b): s_idx_b
                 for b_n, s_idx_b, sl_b, chs_b in batch_specs
             }
-            for fut in as_completed(fut_map, timeout=8.5):
+            for fut in as_completed(fut_map, timeout=6.5):
                 s_idx_b = fut_map[fut]
                 try:
                     batch_results[s_idx_b] = fut.result(timeout=1.5)
