@@ -600,7 +600,11 @@ def generate_quiz(
     else:
         batch_results: dict[int, list[dict]] = {}
         import time as _t_mod
+                import time as _t_mod
+        _q_budget = 8.0 if q_count <= 5 else (11.0 if q_count <= 10 else (14.0 if q_count <= 20 else 16.0))
         _quiz_start = _t_mod.monotonic()
+        _quiz_deadline = _quiz_start + _q_budget
+        _wait_timeout = max(4.0, _q_budget - 0.5)
         _quiz_deadline = _quiz_start + 11.5
         pool = ThreadPoolExecutor(max_workers=min(4, len(batch_specs)))
         try:
@@ -609,7 +613,7 @@ def generate_quiz(
                 for b_n, s_idx_b, sl_b, chs_b in batch_specs
             }
             try:
-                for fut in as_completed(fut_map, timeout=11.0):
+                for fut in as_completed(fut_map, timeout=_wait_timeout):
                     s_idx_b = fut_map[fut]
                     try:
                         batch_results[s_idx_b] = fut.result(timeout=1.0)
@@ -645,7 +649,8 @@ def generate_quiz(
         assigned_ch = str(item.get("chapter") or chapters_list[len(collected) % len(chapters_list)]).strip()
     if "_quiz_deadline" not in locals():
         import time as _t_mod
-        _quiz_deadline = _t_mod.monotonic() + 11.5
+        _fb_b = 8.0 if q_count <= 5 else (11.0 if q_count <= 10 else (14.0 if q_count <= 20 else 16.0))
+        _quiz_deadline = _t_mod.monotonic() + _fb_b
 
     extra_rounds = 0
     while len(collected) < q_count and _t_mod.monotonic() < (_quiz_deadline - 2.0) and extra_rounds < 1:
