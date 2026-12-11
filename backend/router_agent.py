@@ -572,7 +572,6 @@ def generate_quiz(
             f"Course Context:\n{context_txt[:1000]}\n\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
             '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": _sanitize_quiz_text("...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": _sanitize_quiz_text("...", "explanation": _sanitize_quiz_text("concise technical explanation"}]}')
-        )
         raw_text = _invoke_llm(prompt, preferred_slot=slot_idx)
         parsed = _parse_quiz_json_safely(raw_text)
         questions = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
