@@ -378,20 +378,16 @@ def generate_quiz(
     GROQ_MODELS = [
         "llama-3.3-70b-versatile",
         "llama-3.1-8b-instant",
-        "qwen/qwen3-32b",
     ]
     OPENROUTER_MODELS = [
         "google/gemini-2.5-flash",
         "qwen/qwen3-32b",
-        "meta-llama/llama-3.3-70b-instruct:free",
     ]
     GEMINI_MODELS = [
         m for m in [
-            (GEMINI_MODEL or "").strip(),
             "gemini-3.5-flash",
-            "gemini-3-flash-preview",
             "gemini-2.5-flash",
-            "gemini-flash-latest",
+            (GEMINI_MODEL or "").strip(),
         ] if m
     ]
 
@@ -461,11 +457,13 @@ def generate_quiz(
         return [x for x in parts if x]
 
     def _invoke_llm(prompt: str, preferred_slot: int = 0) -> str:
+        import time
+
+        deadline = time.monotonic() + 10.5
         groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
         or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
         g_keys = _split_keys(_get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or ""))
 
-        # نبني قائمة مزوّدات مرتبة تبدأ من المزوّد المقابل لـ preferred_slot لتوزيع الحمل بين المفاتيح الثلاثة
         provider_pools: list[tuple[str, str, list[str]]] = []
         for k in groq_keys:
             provider_pools.append(("groq", k, GROQ_MODELS))
@@ -482,17 +480,20 @@ def generate_quiz(
         ordered_pools = provider_pools[start_idx:] + provider_pools[:start_idx]
 
         last_err: Exception | None = None
-        # نحاول أولاً الأحدث/الأساسي لكل مفتاح بسرعة، ثم ننتقل للموديلات البديلة عند 503 أو ضغط
-        for round_idx in range(max(len(GROQ_MODELS), len(OPENROUTER_MODELS), len(GEMINI_MODELS))):
+        for round_idx in range(2):
             for kind, api_key, models in ordered_pools:
+                rem_t = deadline - time.monotonic()
+                if rem_t <= 1.2:
+                    break
                 if round_idx >= len(models):
                     continue
                 m_name = models[round_idx]
+                t_call = max(2.0, min(6.5, rem_t))
                 try:
                     if kind == "groq":
-                        out = _call_groq_model(prompt, api_key, m_name, timeout_s=8.5)
+                        out = _call_groq_model(prompt, api_key, m_name, timeout_s=t_call)
                     elif kind == "openrouter":
-                        out = _call_openrouter_model(prompt, api_key, m_name, timeout_s=8.5)
+                        out = _call_openrouter_model(prompt, api_key, m_name, timeout_s=t_call)
                     else:
                         out = _call_gemini_model(prompt, api_key, m_name)
                     if out and out.strip():
@@ -500,8 +501,10 @@ def generate_quiz(
                 except Exception as exc:
                     last_err = exc
                     continue
+            if time.monotonic() >= deadline - 1.2:
+                break
 
-        raise RuntimeError(f"All keys and fallback models failed: {last_err}")
+        raise RuntimeError(f"Fast multi-key quiz generation failed: {last_err}")
 
     all_chs = chapters_list if chapters_list else ["Chapter 1"]
     if len(all_chs) <= 2:
@@ -556,7 +559,7 @@ def generate_quiz(
             f"{avoid_block}"
             "Ground every question strictly in the course context below.\n"
             "Ensure all JSON strings properly escape quotes and backslashes.\n"
-            f"Course Context:\n{context_txt[:2600]}\n\n"
+            f"Course Context:\n{context_txt[:1500]}\n\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
             '{"questions": [{"id": 1, "chapter": "Chapter 1", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "...", "explanation": "concise technical explanation"}]}'
         )
@@ -576,7 +579,7 @@ def generate_quiz(
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    batch_size = 8 if q_count >= 16 else (6 if q_count >= 8 else q_count)
+    batch_size = 7 if q_count >= 16 else (6 if q_count >= 8 else q_count)
     batch_specs: list[tuple[int, int, int, list[str]]] = []
     cur_start = 1
     rem_q = q_count

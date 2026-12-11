@@ -1,3 +1,6 @@
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -6,14 +9,19 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_vlc_player/flutter_vlc_player.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 const String kDefaultBackendUrl = 'https://net-ai.onrender.com';
 const int kMaxImagesPerMessage = 3;
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const NetAiApp());
 }
@@ -44,12 +52,33 @@ TextDirection _detectTextDirection(String text, {required bool fallbackArabic}) 
 
 String _cleanDisplayText(String raw) {
   var out = raw.replaceAll('\r\n', '\n');
-  out = out.replaceAllMapped(RegExp(r'^#{1,6}\s*(.+)\$', multiLine: true), (m) => m.group(1) ?? '');
+  out = _cleanMathText(out);
+  // فك الكسور البسيطة \frac{a}{b} إلى (a / b)
+  for (var i = 0; i < 3; i++) {
+    out = out.replaceAllMapped(
+      RegExp(r'\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}'),
+      (m) => '(${(m.group(1) ?? '').trim()} / ${(m.group(2) ?? '').trim()})',
+    );
+  }
+  // فك الأقواس المعقوفة البسيطة للأسس والمؤشرات _{x} و ^{x}
+  out = out.replaceAllMapped(
+    RegExp(r'([_\^])\{([^{}\n]+)\}'),
+    (m) => '${m.group(1)}${(m.group(2) ?? '').trim()}',
+  );
+  // إزالة بقايا أوامر LaTeX الشائعة مثل \left و \right و \,
+  out = out.replaceAll(RegExp(r'\\(?:left|right|quad|qquad|;|!|:)'), ' ');
+  out = out.replaceAll(RegExp(r'\\,|\\ '), ' ');
+  // تنظيف عناوين Markdown ورموز التنسيق الخام
+  out = out.replaceAllMapped(
+    RegExp(r'^#{1,6}\s*(.+)$', multiLine: true),
+    (m) => (m.group(1) ?? '').trim(),
+  );
   out = out.replaceAll('**', '');
   out = out.replaceAll('__', '');
   out = out.replaceAllMapped(RegExp(r'^\s*\*+\s+', multiLine: true), (_) => '• ');
   out = out.replaceAll('*', '');
   out = out.replaceAllMapped(RegExp(r'`([^`\n]+)`'), (m) => m.group(1) ?? '');
+  out = out.replaceAll(RegExp(r'[ \t]{2,}'), ' ');
   out = out.replaceAll(RegExp(r'\n{3,}'), '\n\n');
   return out.trim();
 }
@@ -429,6 +458,359 @@ String _buildSmartTitle(String question, {required bool isArabic, int imageCount
   return (arQuestion || isArabic) ? 'نقاش شبكات' : 'Network Discussion';
 }
 
+Future<bool> _hasCommand(String cmd) async {
+  try {
+    final checker = Platform.isWindows ? 'where' : 'which';
+    final res = await Process.run(checker, [cmd]);
+    return res.exitCode == 0 && res.stdout.toString().trim().isNotEmpty;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<String?> _saveBytesToTempImage(List<int> bytes, String ext) async {
+  if (bytes.isEmpty) return null;
+  final cleanExt = ext.replaceAll('.', '').toLowerCase().replaceAll('jpeg', 'jpg');
+  final safeExt = (cleanExt.isEmpty || cleanExt.length > 5) ? 'png' : cleanExt;
+  final tmpPath =
+      '${Directory.systemTemp.path}/net_ai_paste_${DateTime.now().microsecondsSinceEpoch}.$safeExt';
+  final file = File(tmpPath);
+  await file.writeAsBytes(bytes, flush: true);
+  if (await file.exists() && await file.length() > 0) {
+    return tmpPath;
+  }
+  return null;
+}
+
+bool _looksLikeImageBytes(List<int> bytes) {
+  if (bytes.length < 4) return false;
+  // PNG: 89 50 4E 47
+  if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return true;
+  // JPEG: FF D8 FF
+  if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return true;
+  // BMP: 42 4D
+  if (bytes[0] == 0x42 && bytes[1] == 0x4D) return true;
+  // GIF: 47 49 46 38
+  if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) return true;
+  // WEBP: RIFF....WEBP
+  if (bytes.length >= 12 &&
+      bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+      bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50) {
+    return true;
+  }
+  return false;
+}
+
+Future<String?> _resolveImageFileFromText(String raw) async {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+
+  if (trimmed.startsWith('data:image/')) {
+    final commaIdx = trimmed.indexOf(',');
+    if (commaIdx != -1) {
+      final meta = trimmed.substring(11, commaIdx);
+      final ext = meta.split(';').first;
+      final b64 = trimmed.substring(commaIdx + 1).trim();
+      try {
+        final bytes = base64Decode(b64);
+        if (_looksLikeImageBytes(bytes) || ext.isNotEmpty) {
+          return await _saveBytesToTempImage(bytes, ext);
+        }
+      } catch (_) {}
+    }
+  }
+
+  for (final line in trimmed.split(RegExp(r'[\r\n]+'))) {
+    final cand = line.trim();
+    if (cand.isEmpty) continue;
+    final pathStr = cand.startsWith('file://') ? Uri.decodeFull(Uri.parse(cand).path) : cand;
+    final f = File(pathStr);
+    if (await f.exists() && await f.length() > 0) {
+      final lower = pathStr.toLowerCase();
+      if (lower.endsWith('.png') ||
+          lower.endsWith('.jpg') ||
+          lower.endsWith('.jpeg') ||
+          lower.endsWith('.webp') ||
+          lower.endsWith('.bmp') ||
+          lower.endsWith('.gif')) {
+        return pathStr;
+      }
+    }
+  }
+  return null;
+}
+
+Future<String?> _extractLinuxClipboardImagePath() async {
+  final imageMimes = <String>[
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+    'image/webp',
+    'image/bmp',
+    'image/tiff',
+    'image/x-png',
+  ];
+
+  // 1) xclip على clipboard و primary (أدوات المتصفح ونسخ الشاشة)
+  if (await _hasCommand('xclip')) {
+    for (final sel in ['clipboard', 'primary']) {
+      final candidates = <String>[...imageMimes];
+      try {
+        final tRes = await Process.run('xclip', ['-selection', sel, '-t', 'TARGETS', '-o']);
+        if (tRes.exitCode == 0) {
+          for (final rawLine in tRes.stdout.toString().split(RegExp(r'[\r\n\s]+'))) {
+            final item = rawLine.trim();
+            if (item.startsWith('image/') && !candidates.contains(item)) {
+              candidates.insert(0, item);
+            }
+          }
+        }
+      } catch (_) {}
+
+      for (final mime in candidates) {
+        try {
+          final res = await Process.run(
+            'xclip',
+            ['-selection', sel, '-t', mime, '-o'],
+            stdoutEncoding: null,
+          );
+          if (res.exitCode == 0 && res.stdout is List<int>) {
+            final bytes = res.stdout as List<int>;
+            if (bytes.isNotEmpty) {
+              final ext = mime.contains('/') ? mime.split('/').last : 'png';
+              final saved = await _saveBytesToTempImage(bytes, ext);
+              if (saved != null) return saved;
+            }
+          }
+        } catch (_) {}
+      }
+
+      // فحص إذا كانت الحافظة تحتوي مسار ملف صورة أو URI
+      for (final textMime in ['text/uri-list', 'UTF8_STRING', 'text/plain']) {
+        try {
+          final tRes = await Process.run('xclip', ['-selection', sel, '-t', textMime, '-o']);
+          if (tRes.exitCode == 0) {
+            final resolved = await _resolveImageFileFromText(tRes.stdout.toString());
+            if (resolved != null) return resolved;
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  // 2) xsel كبديل إضافي على X11
+  if (await _hasCommand('xsel')) {
+    for (final flag in ['-b', '-p']) {
+      try {
+        final res = await Process.run('xsel', [flag, '-o'], stdoutEncoding: null);
+        if (res.exitCode == 0 && res.stdout is List<int>) {
+          final bytes = res.stdout as List<int>;
+          if (_looksLikeImageBytes(bytes)) {
+            final isPng = bytes[0] == 0x89 && bytes[1] == 0x50;
+            return await _saveBytesToTempImage(bytes, isPng ? 'png' : 'jpg');
+          }
+          final asText = utf8.decode(bytes, allowMalformed: true);
+          final resolved = await _resolveImageFileFromText(asText);
+          if (resolved != null) return resolved;
+        }
+      } catch (_) {}
+    }
+  }
+
+  // 3) wl-paste لبيئات Wayland
+  if (await _hasCommand('wl-paste')) {
+    for (final mime in imageMimes) {
+      try {
+        final res = await Process.run(
+          'wl-paste',
+          ['--no-newline', '-t', mime],
+          stdoutEncoding: null,
+        );
+        if (res.exitCode == 0 && res.stdout is List<int>) {
+          final bytes = res.stdout as List<int>;
+          if (bytes.isNotEmpty) {
+            final ext = mime.contains('/') ? mime.split('/').last : 'png';
+            final saved = await _saveBytesToTempImage(bytes, ext);
+            if (saved != null) return saved;
+          }
+        }
+      } catch (_) {}
+    }
+    try {
+      final tRes = await Process.run('wl-paste', ['--no-newline']);
+      if (tRes.exitCode == 0) {
+        final resolved = await _resolveImageFileFromText(tRes.stdout.toString());
+        if (resolved != null) return resolved;
+      }
+    } catch (_) {}
+  }
+
+  // 4) بديل Python (PIL ImageGrab / PyQt5 / PySide6 / gi Gdk)
+  if (await _hasCommand('python3')) {
+    try {
+      final tmpOut =
+          '${Directory.systemTemp.path}/net_ai_py_clip_${DateTime.now().microsecondsSinceEpoch}.png';
+      final pySnippet = '''
+import sys
+out_path = sys.argv[1]
+try:
+    from PIL import ImageGrab
+    im = ImageGrab.grabclipboard()
+    if im is not None:
+        if hasattr(im, "save"):
+            im.save(out_path, "PNG")
+            print("OK")
+            sys.exit(0)
+        elif isinstance(im, list) and im:
+            print("FILE:" + str(im[0]))
+            sys.exit(0)
+except Exception:
+    pass
+for mod in ("PyQt5", "PySide6"):
+    try:
+        if mod == "PyQt5":
+            from PyQt5.QtWidgets import QApplication
+            app = QApplication.instance() or QApplication([])
+            img = QApplication.clipboard().image()
+        else:
+            from PySide6.QtGui import QGuiApplication
+            app = QGuiApplication.instance() or QGuiApplication([])
+            img = QGuiApplication.clipboard().image()
+        if not img.isNull():
+            img.save(out_path, "PNG")
+            print("OK")
+            sys.exit(0)
+    except Exception:
+        pass
+try:
+    import gi
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, Gtk
+    cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    pb = cb.wait_for_image()
+    if pb is not None:
+        pb.savev(out_path, "png", [], [])
+        print("OK")
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+''';
+      final res = await Process.run('python3', ['-c', pySnippet, tmpOut]);
+      if (res.exitCode == 0) {
+        final outStr = res.stdout.toString().trim();
+        if (outStr == 'OK' && await File(tmpOut).exists()) {
+          return tmpOut;
+        }
+        if (outStr.startsWith('FILE:')) {
+          final resolved = await _resolveImageFileFromText(outStr.substring(5).trim());
+          if (resolved != null) return resolved;
+        }
+      }
+    } catch (_) {}
+  }
+
+  return null;
+}
+
+Future<String?> _extractWindowsClipboardImagePath() async {
+  try {
+    final tmpOut =
+        '${Directory.systemTemp.path}\\net_ai_win_clip_${DateTime.now().microsecondsSinceEpoch}.png';
+    final psScript =
+        'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; '
+        'if ([System.Windows.Forms.Clipboard]::ContainsImage()) { '
+        r'$img = [System.Windows.Forms.Clipboard]::GetImage(); '
+        r'if ($img -ne $null) { $img.Save(\"$tmpOut\", [System.Drawing.Imaging.ImageFormat]::Png); Write-Output \"OK\" } '
+        '} elseif ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) { '
+        r'$files = [System.Windows.Forms.Clipboard]::GetFileDropList(); '
+        r'foreach ($f in $files) { if ($f -match \"\\.(png|jpg|jpeg|webp|bmp|gif)$\") { Write-Output (\"FILE:\" + $f); break } } '
+        '}';
+    final res = await Process.run(
+      'powershell',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+    );
+    if (res.exitCode == 0) {
+      final outStr = res.stdout.toString().trim();
+      if (outStr == 'OK' && await File(tmpOut).exists()) {
+        return tmpOut;
+      }
+      if (outStr.startsWith('FILE:')) {
+        return await _resolveImageFileFromText(outStr.substring(5).trim());
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+Future<String?> _extractMobileOrTextClipboardImagePath() async {
+  try {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = (clip?.text ?? '').trim();
+    if (raw.isEmpty) return null;
+    return await _resolveImageFileFromText(raw);
+  } catch (_) {}
+  return null;
+}
+
+String _cleanMathText(String input) {
+  if (input.isEmpty) return input;
+  final dollar = String.fromCharCode(36);
+  var s = input;
+  s = s.replaceAllMapped(
+    RegExp(r'\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}'),
+    (m) => m.group(1) ?? '',
+  );
+  final map = <String, String>{
+    r'\\oplus': '⊕',
+    r'\\otimes': '⊗',
+    r'\\leq': '≤',
+    r'\\le': '≤',
+    r'\\geq': '≥',
+    r'\\ge': '≥',
+    r'\\neq': '≠',
+    r'\\ne': '≠',
+    r'\\approx': '≈',
+    r'\\times': '×',
+    r'\\cdot': '·',
+    r'\\div': '÷',
+    r'\\rightarrow': '→',
+    r'\\leftarrow': '←',
+    r'\\Rightarrow': '⇒',
+    r'\\Leftarrow': '⇐',
+    r'\\leftrightarrow': '↔',
+    r'\\in': '∈',
+    r'\\notin': '∉',
+    r'\\subset': '⊂',
+    r'\\subseteq': '⊆',
+    r'\\cup': '∪',
+    r'\\cap': '∩',
+    r'\\sum': '∑',
+    r'\\prod': '∏',
+    r'\\infty': '∞',
+    r'\\alpha': 'α',
+    r'\\beta': 'β',
+    r'\\gamma': 'γ',
+    r'\\delta': 'δ',
+    r'\\theta': 'θ',
+    r'\\lambda': 'λ',
+    r'\\mu': 'μ',
+    r'\\pi': 'π',
+    r'\\sigma': 'σ',
+    r'\\omega': 'ω',
+    r'\\Omega': 'Ω',
+    r'\\Delta': 'Δ',
+    r'\\Sigma': 'Σ',
+    r'\\Pi': 'Π',
+  };
+  map.forEach((k, v) {
+    s = s.replaceAll(k, v);
+  });
+  s = s.replaceAll(dollar + dollar, '');
+  s = s.replaceAll(dollar, '');
+  return s;
+}
+
 class ChatMessage {
   final String id;
   final String text;
@@ -647,8 +1029,26 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   StreamSubscription<List<int>>? _recSub;
   final List<int> _recordedPcmBytes = [];
 
-  // حالة صفحة الكويزات
+  // حالة صفحة الكويزات والفيديوهات
   bool _showQuizView = false;
+  bool _showVideosView = false;
+  Map<int, List<Map<String, String>>> _chapterVideos = <int, List<Map<String, String>>>{};
+  int _selectedVideoChapter = 1;
+  String? _selectedVideoUrl;
+  String? _activeVideoUrl;
+  WebViewController? _activeWebCtrl;
+  bool _webViewSupported = false;
+  Player? _mkPlayer;
+  final Map<String, String> _streamUrlCache = {};
+  bool _depsPreparedOnce = false;
+  VideoController? _mkVideoController;
+  bool _isPreparingVideo = false;
+  VlcPlayerController? _vlcController;
+  WebViewController? _inAppWebCtrl;
+  Process? _mpvProc;
+  double _videoDownloadProgress = 0.0;
+  String? _activeVideoTitle;
+  WebViewController? _videoWebCtrl;
   int _quizCount = 5;
   String _quizDifficulty = 'medium';
   String _quizType = 'mixed';
@@ -680,7 +1080,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     return _quizError;
   }
 
-
   @override
   void initState() {
     super.initState();
@@ -689,6 +1088,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     });
     _initSessions();
     _checkHealth();
+    _loadChapterVideos();
   }
 
   @override
@@ -827,7 +1227,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       _msgController.selection = TextSelection.fromPosition(
         TextPosition(offset: _msgController.text.length),
       );
-      _msgFocusNode.requestFocus();
+      if (!_isSending) {
+        await _sendMessage();
+      }
     }
   }
 
@@ -978,7 +1380,12 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       _notifyMaxImagesReached();
       return;
     }
-    final files = await FilePicker.pickFiles(type: FileType.image);
+    await Future<void>.delayed(Duration.zero);
+    if (!mounted) return;
+    final files = await FilePicker.pickFiles(
+      type: FileType.image,
+      dialogTitle: _t('اختر صورة من الجهاز', 'Select an image from device'),
+    );
     if (files != null && files.isNotEmpty) {
       final selectedPaths = files
           .map((f) => f.path)
@@ -988,43 +1395,75 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
   }
 
-  Future<void> _pasteClipboardImage() async {
+  Future<void> _pasteClipboardImage({bool silentIfEmpty = false}) async {
     if (_attachedImagePaths.length >= kMaxImagesPerMessage) {
       _notifyMaxImagesReached();
       return;
     }
     try {
+      String? resolvedPath;
       if (Platform.isLinux) {
-        final targetsRes = await Process.run(
-          'xclip',
-          ['-selection', 'clipboard', '-t', 'TARGETS', '-o'],
+        resolvedPath = await _extractLinuxClipboardImagePath();
+      } else if (Platform.isWindows) {
+        resolvedPath = await _extractWindowsClipboardImagePath();
+      } else {
+        resolvedPath = await _extractMobileOrTextClipboardImagePath();
+      }
+
+      resolvedPath ??= await _extractMobileOrTextClipboardImagePath();
+
+      if (resolvedPath != null && resolvedPath.trim().isNotEmpty) {
+        _addImagesToMessage([resolvedPath]);
+      } else if (!silentIfEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _t(
+                'لا توجد صورة منسوخة في الحافظة (تأكد من نسخ صورة أو تثبيت xclip/xsel/wl-paste على لينكس).',
+                'No image found in clipboard (copy an image or install xclip/xsel/wl-paste on Linux).',
+              ),
+            ),
+            duration: const Duration(seconds: 2),
+          ),
         );
-        if (targetsRes.exitCode == 0 &&
-            targetsRes.stdout.toString().contains('image/png')) {
-          final imgRes = await Process.run(
-            'xclip',
-            ['-selection', 'clipboard', '-t', 'image/png', '-o'],
-            stdoutEncoding: null,
-          );
-          if (imgRes.exitCode == 0 && imgRes.stdout is List<int>) {
-            final bytes = imgRes.stdout as List<int>;
-            if (bytes.isNotEmpty) {
-              final tmpPath =
-                  '${Directory.systemTemp.path}/net_ai_paste_${DateTime.now().microsecondsSinceEpoch}.png';
-              await File(tmpPath).writeAsBytes(bytes);
-              _addImagesToMessage([tmpPath]);
-            }
-          }
-        }
       }
     } catch (_) {}
+  }
+
+  Future<void> _pasteClipboardSmart() async {
+    if (_attachedImagePaths.length < kMaxImagesPerMessage) {
+      final beforeCount = _attachedImagePaths.length;
+      await _pasteClipboardImage(silentIfEmpty: true);
+      if (_attachedImagePaths.length > beforeCount) {
+        return;
+      }
+    }
+
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final pastedText = data?.text;
+    if (pastedText == null || pastedText.isEmpty) return;
+
+    final current = _msgController.value;
+    final start = current.selection.isValid ? current.selection.start : current.text.length;
+    final end = current.selection.isValid ? current.selection.end : current.text.length;
+    final safeStart = start.clamp(0, current.text.length);
+    final safeEnd = end.clamp(safeStart, current.text.length);
+
+    final updatedText = current.text.replaceRange(safeStart, safeEnd, pastedText);
+    final newCursor = safeStart + pastedText.length;
+
+    _msgController.value = TextEditingValue(
+      text: updatedText,
+      selection: TextSelection.collapsed(offset: newCursor),
+    );
+    _msgFocusNode.requestFocus();
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent + 120,
+          _scrollController.position.maxScrollExtent,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
@@ -1068,30 +1507,29 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
 
     final encodedImages = <String>[];
-    for (final p in imagePaths.take(kMaxImagesPerMessage)) {
+    for (final imgPath in imagePaths.take(kMaxImagesPerMessage)) {
       try {
-        final bytes = await File(p).readAsBytes();
+        final bytes = await File(imgPath).readAsBytes();
         encodedImages.add(base64Encode(bytes));
       } catch (_) {}
     }
 
     try {
-      final sessionHistory = >[];
+      final sessionHistory = [];
       try {
-        final rawMsgs = (_activeSession?['messages'] as List?) ?? const [];
-        for (final m in rawMsgs) {
-          if (m is Map) {
-            final isUser = m['isUser'] == true || m['role'] == 'user';
-            final content = (m['text'] ?? m['content'] ?? '').toString().trim();
-            if (content.isNotEmpty) {
-              sessionHistory.add({
-                'role': isUser ? 'user' : 'assistant',
-                'content': content,
-              });
-            }
+        final msgs = _currentSession.messages;
+        for (final m in msgs) {
+          final content = m.text.trim();
+          if (content.isNotEmpty) {
+            sessionHistory.add({
+              'role': m.isUser ? 'user' : 'assistant',
+              'content': content,
+            });
           }
         }
-        if (sessionHistory.isNotEmpty && sessionHistory.last['role'] == 'user' && sessionHistory.last['content'] == text) {
+        if (sessionHistory.isNotEmpty &&
+            sessionHistory.last['role'] == 'user' &&
+            sessionHistory.last['content'] == text) {
           sessionHistory.removeLast();
         }
         if (sessionHistory.length > 24) {
@@ -1111,7 +1549,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       final resp = await http
           .post(
-            Uri.parse('${widget.backendUrl}/ask'),
+            Uri.parse('$kDefaultBackendUrl/ask'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(payload),
           )
@@ -1119,27 +1557,15 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       if (!mounted) return;
       if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body);
-        String answerText = '';
-        if (data is Map) {
-          answerText = (data['answer'] ??
-                  data['response'] ??
-                  data['text'] ??
-                  data['result'] ??
-                  '')
-              .toString();
-          if (answerText.trim().isEmpty) {
-            answerText = jsonEncode(data);
-          }
-        } else {
-          answerText = data.toString();
-        }
+        final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+        final answerText = (data['answer'] ?? data['response'] ?? '').toString().trim();
         setState(() {
-          _isConnected = true;
           session.messages.add(
             ChatMessage(
               id: '${DateTime.now().microsecondsSinceEpoch}_a',
-              text: answerText,
+              text: answerText.isNotEmpty
+                  ? answerText
+                  : _t('لم يتم استلام نص من الخادم.', 'Empty response from server.'),
               isUser: false,
             ),
           );
@@ -1161,208 +1587,527 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         });
       }
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isConnected = false;
-        session.messages.add(
-          ChatMessage(
-            id: '${DateTime.now().microsecondsSinceEpoch}_e',
-            text: _t('خطأ في الاتصال: $e', 'Connection error: $e'),
-            isUser: false,
-          ),
-        );
-        _isSending = false;
-      });
-    }
-
-    _scrollToBottom();
-    await _saveSessions();
-  }
-
-  Future<void> _sendMessage() async {
-    if (_isSending || _isTranscribing) return;
-
-    if (_isRecordingVoice) {
-      final spoken = await _stopMicAndTranscribe();
-      if (!mounted) return;
-      if (spoken.isNotEmpty) {
-        final current = _msgController.text.trim();
-        _msgController.text = current.isEmpty ? spoken : '$current $spoken';
+      if (mounted) {
+        setState(() {
+          session.messages.add(
+            ChatMessage(
+              id: '${DateTime.now().microsecondsSinceEpoch}_err',
+              text: _t('تعذر إتمام الطلب: $e', 'Request failed: $e'),
+              isUser: false,
+            ),
+          );
+          _isSending = false;
+        });
       }
     }
-
-    final text = _msgController.text.trim();
-    final msgImages = _attachedImagePaths.take(kMaxImagesPerMessage).toList();
-    if (text.isEmpty && msgImages.isEmpty) return;
-
-    await _dispatchQuestion(
-      text: text,
-      imagePaths: msgImages,
-      appendUserBubble: true,
-    );
   }
 
-  Future<void> _retryFromUserMessage(ChatMessage userMsg) async {
-    if (_isSending) return;
-    await _dispatchQuestion(
-      text: userMsg.text,
-      imagePaths: userMsg.imagePaths,
-      appendUserBubble: true,
-    );
+  List<Map<String, String>> _allCourseVideos = [];
+  String? _selectedVideoKey;
+  String? _videoStatusMessage;
+
+  Future<void> _loadChapterVideos() async {
+    try {
+      final raw = await rootBundle.loadString('assets/videos_nes312.txt');
+      final parsed = <Map<String, String>>[];
+      for (final rawLine in raw.split('\n')) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith('#')) continue;
+        final parts = line.split('|').map((e) => e.trim()).toList();
+        if (parts.length < 4) continue;
+        final chStr = RegExp(r'\d+').firstMatch(parts[0])?.group(0) ?? parts[0];
+        parsed.add({
+          'chapter': chStr,
+          'title_ar': parts[1],
+          'title_en': parts[2],
+          'url': parts[3],
+        });
+      }
+      if (!mounted) return;
+      setState(() {
+        _allCourseVideos = parsed;
+        final chVideos = _videosForChapter(_selectedVideoChapter);
+        _selectedVideoKey = chVideos.isNotEmpty ? _videoItemKey(chVideos.first, 0) : null;
+      });
+    } catch (e) {
+      debugPrint('Failed to load assets/videos_nes312.txt: $e');
+      if (!mounted) return;
+      setState(() {
+        _videoStatusMessage = _t(
+          'تعذر تحميل ملف الفيديوهات: $e',
+          'Could not load videos asset: $e',
+        );
+      });
+    }
   }
 
-  Future<void> _regenerateLastAnswer() async {
-    if (_isSending) return;
-    final msgs = _currentSession.messages;
-    ChatMessage? lastUser;
-    for (var i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].isUser) {
-        lastUser = msgs[i];
+  List<Map<String, String>> _videosForChapter(int chapter) {
+    return _allCourseVideos
+        .where((v) => int.tryParse(v['chapter'] ?? '') == chapter)
+        .toList();
+  }
+
+  String _videoItemKey(Map<String, String> v, int index) {
+    return '${v['chapter']}_${index}_${v['url']}';
+  }
+
+  String _partLabel(int index, int chapter) {
+    final partNum = index + 1;
+    return _t('شابتر $chapter جزء $partNum', 'Chapter $chapter Part $partNum');
+  }
+
+  String? _extractYoutubeId(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+    if (uri.host.contains('youtu.be') && uri.pathSegments.isNotEmpty) {
+      return uri.pathSegments.first;
+    }
+    final v = uri.queryParameters['v'];
+    if (v != null && v.isNotEmpty) return v;
+    final embedIdx = uri.pathSegments.indexOf('embed');
+    if (embedIdx != -1 && embedIdx + 1 < uri.pathSegments.length) {
+      return uri.pathSegments[embedIdx + 1];
+    }
+    return null;
+  }
+
+  Future<void> _downloadOrPrepareDependencies() async {
+    if (_depsPreparedOnce) return;
+    _depsPreparedOnce = true;
+    if (!mounted) return;
+    setState(() {
+      _isPreparingVideo = true;
+      _videoDownloadProgress = 0.5;
+      _videoStatusMessage = _t(
+        'جاري تجهيز مشغّل الفيديو داخل التطبيق...',
+        'Preparing in-app video player...',
+      );
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (!mounted) return;
+    setState(() {
+      _videoDownloadProgress = 1.0;
+      _isPreparingVideo = false;
+    });
+  }
+
+  Future<void> _initEmbeddedPlayer(String embedUrl) async {
+    try {
+      final ctrl = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..loadRequest(Uri.parse(embedUrl));
+      if (!mounted) return;
+      setState(() {
+        _activeWebCtrl = ctrl;
+        _webViewSupported = true;
+      });
+    } catch (e) {
+      debugPrint('Embedded WebView not supported on this platform: $e');
+      if (!mounted) return;
+      setState(() {
+        _activeWebCtrl = null;
+        _webViewSupported = false;
+      });
+    }
+  }
+
+  bool _depsChecked = false;
+
+  Future<void> _ensureLinuxDependenciesOnce() async {
+    if (!Platform.isLinux || _depsChecked) return;
+    _depsChecked = true;
+    try {
+      final home = Platform.environment['HOME'] ?? '';
+      if (home.isEmpty) return;
+      final marker = File('$home/.local/share/net_ai/deps_installed');
+      if (await marker.exists()) return;
+
+      final scriptPath = '${Directory.current.path}/setup_deps.sh';
+      if (await File(scriptPath).exists()) {
+        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 22));
+      }
+    } catch (e) {
+      debugPrint('Auto dependency setup skipped/error: $e');
+    }
+  }
+
+  Future<void> _stopCurrentVideoPlayback() async {
+    final vlc = _vlcController;
+    _vlcController = null;
+    if (vlc != null) {
+      try {
+        await vlc.stop();
+        await vlc.dispose();
+      } catch (_) {}
+    }
+
+    final proc = _mpvProc;
+    _mpvProc = null;
+    if (proc != null) {
+      try {
+        proc.kill(ProcessSignal.sigkill);
+      } catch (_) {}
+    }
+
+    try {
+      await _mkPlayer?.pause();
+      await _mkPlayer?.dispose();
+    } catch (_) {}
+
+    if (!mounted) return;
+    setState(() {
+      _mkPlayer = null;
+      _mkVideoController = null;
+      _isPreparingVideo = false;
+      _videoStatusMessage = _t(
+        'تم إيقاف المقطع السابق. اضغط تشغيل لبدء الجزء المختار.',
+        'Previous video stopped. Press Play to start the selected part.',
+      );
+    });
+  }
+
+
+
+
+
+
+
+
+
+
+
+
+  Future<void> _playSelectedVideo() async {
+    if (_isPreparingVideo) return;
+
+    final chVideos = _videosForChapter(_selectedVideoChapter);
+    if (chVideos.isEmpty) {
+      setState(() {
+        _videoStatusMessage = _t(
+          'لا توجد محاضرات متاحة لهذا الشابتر.',
+          'No lectures available for this chapter.',
+        );
+      });
+      return;
+    }
+
+    Map<String, String> chosen = chVideos.first;
+    for (int i = 0; i < chVideos.length; i++) {
+      if (_videoItemKey(chVideos[i], i) == _selectedVideoKey) {
+        chosen = chVideos[i];
         break;
       }
     }
-    if (lastUser == null) return;
-    await _dispatchQuestion(
-      text: lastUser.text,
-      imagePaths: lastUser.imagePaths,
-      appendUserBubble: true,
-    );
-  }
 
-  Future<void> _renameSession(ChatSession s) async {
-    final ctrl = TextEditingController(text: s.title);
-    final nextTitle = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(_t('تعديل اسم الشات', 'Rename Chat')),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          textDirection: _detectTextDirection(ctrl.text, fallbackArabic: widget.isArabic),
-          decoration: InputDecoration(
-            hintText: _t('أدخل اسماً مناسباً', 'Enter a title'),
-            border: const OutlineInputBorder(),
-          ),
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(_t('إلغاء', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: Text(_t('حفظ', 'Save')),
-          ),
-        ],
-      ),
-    );
-    if (nextTitle != null && nextTitle.isNotEmpty) {
-      setState(() => s.title = nextTitle);
-      await _saveSessions();
-    }
-  }
-
-  Future<void> _deleteSession(ChatSession s) async {
-    if (_sessions.length <= 1) {
+    final url = (chosen['url'] ?? '').trim();
+    final title = _t(chosen['title_ar'] ?? '', chosen['title_en'] ?? '');
+    if (url.isEmpty) {
       setState(() {
-        s.messages.clear();
-        s.title = _t('محادثة جديدة', 'New Chat');
+        _videoStatusMessage = _t(
+          'رابط المحاضرة غير متوفر.',
+          'Lecture URL is empty.',
+        );
       });
-      await _saveSessions();
       return;
     }
-    setState(() {
-      _sessions.removeWhere((item) => item.id == s.id);
-      if (_activeSessionId == s.id) {
-        _activeSessionId = _sessions.first.id;
-      }
-    });
-    await _saveSessions();
-  }
 
-  Future<void> _generateQuiz() async {
-    if (_isGeneratingQuiz) return;
+    await _stopCurrentVideoPlayback();
+    await _ensureLinuxDependenciesOnce();
+
+    if (!mounted) return;
     setState(() {
-      _isGeneratingQuiz = true;
-      _quizError = null;
-      _quizErrorKind = null;
-      _quizQuestions = [];
-      _selectedMcqAnswers.clear();
-      _revealedAnswers.clear();
+      _isPreparingVideo = true;
+      _videoStatusMessage = _t(
+        'جاري جلب رابط البث وتجهيز المحاضرة...',
+        'Fetching stream URL and preparing lecture...',
+      );
     });
 
+    final sw = Stopwatch()..start();
     try {
-      final resp = await http
-          .post(
-            Uri.parse('${widget.backendUrl}/quiz'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'count': _quizCount,
-              'difficulty': _quizDifficulty,
-              'question_type': _quizType,
-              'chapters_mode': _quizChaptersMode,
-              'chapters_text':
-                  _quizChaptersMode == 'select' ? _quizChaptersCtrl.text.trim() : '',
-              'lang': widget.isArabic ? 'ar' : 'en',
-            }),
-          )
-          .timeout(const Duration(seconds: 90));
+      String streamUrl = _streamUrlCache[url] ?? '';
+      if (streamUrl.isEmpty) {
+        final res = await Process.run(
+          'yt-dlp',
+          [
+            '--no-playlist',
+            '--no-warnings',
+            '--socket-timeout',
+            '10',
+            '-f',
+            'b[ext=mp4]/best[ext=mp4]/best[height<=720]/best',
+            '-g',
+            url,
+          ],
+        ).timeout(const Duration(seconds: 15));
 
-      if (!mounted) return;
-      if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final rawList = (data['questions'] as List?) ?? [];
-        setState(() {
-          _quizQuestions =
-              rawList.whereType().map((e) => Map<String, dynamic>.from(e)).toList();
-          _isGeneratingQuiz = false;
-        });
-      } else {
-        String serverDetail = '';
-        try {
-          final errJson = jsonDecode(resp.body);
-          if (errJson is Map && errJson['detail'] != null) {
-            serverDetail = errJson['detail'].toString().trim();
+        if (res.exitCode == 0) {
+          final lines = res.stdout
+              .toString()
+              .split(r'\n')
+              .map((s) => s.trim())
+              .where((s) => s.startsWith('http'))
+              .toList();
+          if (lines.isNotEmpty) {
+            streamUrl = lines.first;
+            _streamUrlCache[url] = streamUrl;
           }
-        } catch (_) {}
-
-        final String friendlyMsg;
-        if (resp.statusCode == 400) {
-          if (serverDetail.startsWith('INVALID_CHAPTER:')) {
-            final numPart = serverDetail.split(':').last.trim();
-            _quizErrorKind = 'invalid_chapter:$numPart';
-          } else {
-            _quizErrorKind = 'missing_chapter';
-          }
-          friendlyMsg = _resolveQuizErrorText() ?? '';
         } else {
-          _quizErrorKind = null;
-          if (serverDetail.isNotEmpty) {
-            friendlyMsg = serverDetail;
-          } else {
-            friendlyMsg = _t(
-              'فشل توليد الكويز (رمز الحالة ${resp.statusCode}).',
-              'Failed to generate quiz (status ${resp.statusCode}).',
-            );
-          }
+          debugPrint('yt-dlp exit ${res.exitCode} | stdout=${res.stdout} | stderr=${res.stderr}');
         }
-
-        setState(() {
-          _quizError = friendlyMsg;
-          _isGeneratingQuiz = false;
-        });
       }
+
+      if (streamUrl.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _vlcController = null;
+          _isPreparingVideo = false;
+          _videoStatusMessage = _t(
+            'تعذر استخراج رابط البث المباشر (قد يحتاج تحديث yt-dlp أو فتحه خارجياً).',
+            'Could not extract direct stream URL (try updating yt-dlp).',
+          );
+        });
+        return;
+      }
+
+      final ctrl = VlcPlayerController.network(
+        streamUrl,
+        hwAcc: HwAcc.disabled,
+        autoPlay: true,
+        options: VlcPlayerOptions(
+          advanced: VlcAdvancedOptions([
+            VlcAdvancedOptions.networkCaching(1200),
+          ]),
+          extras: [
+            '--http-reconnect',
+            '--no-video-title-show',
+            '--avcodec-threads=2',
+            '--no-drop-late-frames',
+            '--no-skip-frames',
+          ],
+        ),
+      );
+
+      bool settled = false;
+      void onVlcTick() {
+        if (!mounted || _vlcController != ctrl) return;
+        final val = ctrl.value;
+        if (val.hasError && !settled) {
+          settled = true;
+          setState(() {
+            _videoStatusMessage = _t(
+              'تعذر تشغيل البث داخل VLC: ${val.errorDescription}',
+              'VLC playback error: ${val.errorDescription}',
+            );
+          });
+        } else if (val.isPlaying && !settled) {
+          settled = true;
+          setState(() {
+            _videoStatusMessage = _t(
+              'يعرض الآن داخل التطبيق: $title',
+              'Playing inside app: $title',
+            );
+          });
+        }
+      }
+
+      ctrl.addListener(onVlcTick);
+
+      sw.stop();
+      debugPrint('VLC controller prepared in ${sw.elapsedMilliseconds}ms');
+
+      if (!mounted) {
+        ctrl.removeListener(onVlcTick);
+        await ctrl.dispose();
+        return;
+      }
+
+      setState(() {
+        _vlcController = ctrl;
+        _activeVideoTitle = title;
+        _activeVideoUrl = url;
+        _isPreparingVideo = false;
+        _videoStatusMessage = _t(
+          'جاري بدء التشغيل داخل التطبيق: $title',
+          'Starting playback inside app: $title',
+        );
+      });
+
+      Future<void>.delayed(const Duration(seconds: 12), () {
+        if (!mounted || settled || _vlcController != ctrl) return;
+        if (!ctrl.value.isPlaying) {
+          setState(() {
+            _videoStatusMessage = _t(
+              'استغرق بدء البث وقتاً أطول من المتوقع؛ تحقق من الاتصال أو جرّب جزءاً آخر.',
+              'Stream startup took longer than expected; check connection or try another part.',
+            );
+          });
+        }
+      });
     } catch (e) {
+      debugPrint('VLC playback error: $e');
       if (!mounted) return;
       setState(() {
-        _quizError = _t(
-          'تعذر الاتصال بالخادم لتوليد الكويز: $e',
-          'Could not reach server for quiz: $e',
+        _vlcController = null;
+        _isPreparingVideo = false;
+        _videoStatusMessage = _t(
+          'تعذر تشغيل المحاضرة داخل التطبيق (انتهت المهلة أو حدث خطأ).',
+          'Failed to play lecture inside app (timeout or error).',
         );
-        _isGeneratingQuiz = false;
       });
     }
+  }
+
+  Widget _buildVideosPageBody() {
+    final isDark = widget.isDark;
+    final chapters = [1, 2, 3, 4, 5, 6];
+    final chVideos = _videosForChapter(_selectedVideoChapter);
+
+    String activeKey;
+    if (chVideos.isEmpty) {
+      activeKey = '';
+    } else {
+      final keys = [for (int i = 0; i < chVideos.length; i++) _videoItemKey(chVideos[i], i)];
+      activeKey = (_selectedVideoKey != null && keys.contains(_selectedVideoKey))
+          ? _selectedVideoKey!
+          : keys.first;
+    }
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    _t('محاضرات الفيديو (NES 312)', 'Lecture Videos (NES 312)'),
+                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  ),
+
+                ],
+              ),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      value: _selectedVideoChapter,
+                      decoration: InputDecoration(
+                        labelText: _t('شابتر', 'Chapter'),
+                        filled: true,
+                        fillColor: isDark ? const Color(0xFF1E222B) : Colors.white,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      items: chapters
+                          .map(
+                            (ch) => DropdownMenuItem<int>(
+                              value: ch,
+                              child: Text(_t('شابتر $ch', 'Chapter $ch')),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (val) {
+                        if (val == null) return;
+                        final nextList = _videosForChapter(val);
+                        setState(() {
+                          _selectedVideoChapter = val;
+                          _selectedVideoKey = nextList.isNotEmpty
+                              ? _videoItemKey(nextList.first, 0)
+                              : null;
+                          _videoStatusMessage = null;
+                        });
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    flex: 2,
+                    child: DropdownButtonFormField<String>(
+                      value: chVideos.isEmpty ? null : activeKey,
+                      decoration: InputDecoration(
+                        labelText: _t('جزء', 'Part'),
+                        filled: true,
+                        fillColor: isDark ? const Color(0xFF1E222B) : Colors.white,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      items: [
+                        for (int i = 0; i < chVideos.length; i++)
+                          DropdownMenuItem<String>(
+                            value: _videoItemKey(chVideos[i], i),
+                            child: Text(_partLabel(i, _selectedVideoChapter)),
+                          ),
+                      ],
+                      onChanged: chVideos.isEmpty
+                          ? null
+                          : (val) {
+                              if (val == null) return;
+                                _stopCurrentVideoPlayback();
+                              setState(() {
+                                _selectedVideoKey = val;
+                                _videoStatusMessage = null;
+                              });
+                            },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                height: 48,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF16A34A),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: _playSelectedVideo,
+                  icon: const Icon(Icons.play_arrow),
+                  label: Text(
+                    _t('تشغيل', 'Play'),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+              if (_videoStatusMessage != null) ...[
+                const SizedBox(height: 14),
+                                if (_vlcController != null)
+                  SizedBox(
+                    height: 300,
+                    width: double.infinity,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white24),
+                      ),
+                        child: VlcPlayer(
+                          controller: _vlcController!,
+                          aspectRatio: 16 / 9,
+                          placeholder: const Center(
+                            child: CircularProgressIndicator(),
+                          ),
+                        ),
+                      ),
+                    ),
+                const SizedBox(height: 12),
+                if (_videoStatusMessage != null)
+                  Text(
+                    _videoStatusMessage!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildQuizBody() {
@@ -1382,15 +2127,21 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                     _t('مولّد الكويزات (NES 312)', 'Quiz Generator (NES 312)'),
                     style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                   ),
-                  TextButton.icon(
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+const SizedBox(width: 8),
+                      TextButton.icon(
                     onPressed: () => setState(() => _showQuizView = false),
                     icon: const Icon(Icons.chat_bubble_outline, size: 18),
                     label: Text(_t('العودة للشات', 'Back to Chat')),
                   ),
+                    ],
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
-              Card(
+Card(
                 elevation: 0,
                 color: isDark ? const Color(0xFF162028) : Colors.grey.shade50,
                 shape: RoundedRectangleBorder(
@@ -1535,12 +2286,12 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                   final idx = entry.key;
                   final q = entry.value as Map;
                   final qType = (q['type'] ?? 'mcq').toString();
-                  final qText = (q['question'] ?? '').toString();
+                  final qText = _cleanMathText((q['question'] ?? '').toString());
                   final chLabel = (q['chapter'] ?? '').toString();
-                  final ansText = (q['answer'] ?? '').toString();
-                  final expText = (q['explanation'] ?? '').toString();
+                  final ansText = _cleanMathText((q['answer'] ?? '').toString());
+                  final expText = _cleanMathText((q['explanation'] ?? '').toString());
                   final opts =
-                      ((q['options'] as List?) ?? const []).map((e) => e.toString()).toList();
+                      ((q['options'] as List?) ?? const []).map((e) => _cleanMathText(e.toString())).toList();
                   final chosen = _selectedMcqAnswers[idx];
                   final revealed = _revealedAnswers.contains(idx);
 
@@ -1721,7 +2472,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                 final selected = !_showQuizView && s.id == _activeSessionId;
                 final titleDir =
                     _detectTextDirection(s.title, fallbackArabic: widget.isArabic);
-                return ListTile(
+                return Material(type: MaterialType.transparency, child: ListTile(
                   selected: selected,
                   selectedTileColor:
                       isDark ? const Color(0xFF1E3A3A) : const Color(0xFFD9F2EE),
@@ -1739,6 +2490,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                     setState(() {
                       _activeSessionId = s.id;
                       _showQuizView = false;
+                      _showVideosView = false;
                     });
                     final scaffoldState = Scaffold.maybeOf(context);
                     if (scaffoldState != null &&
@@ -1766,7 +2518,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                       ),
                     ],
                   ),
-                );
+                ));
               },
             ),
           ),
@@ -1784,7 +2536,30 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                         scaffoldState.isDrawerOpen) {
                       Navigator.of(context).pop();
                     }
-                    setState(() => _showQuizView = !_showQuizView);
+                    setState(() {
+                      _showVideosView = true;
+                      _showQuizView = false;
+                    });
+                  },
+                  icon: const Icon(Icons.ondemand_video, size: 17),
+                  label: Text(
+                    _t('الفيديوهات', 'Videos'),
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    final scaffoldState = Scaffold.maybeOf(context);
+                    if (scaffoldState != null &&
+                        scaffoldState.hasDrawer &&
+                        scaffoldState.isDrawerOpen) {
+                      Navigator.of(context).pop();
+                    }
+                    setState(() {
+                      _showQuizView = !_showQuizView;
+                      if (_showQuizView) _showVideosView = false;
+                    });
                   },
                   icon: Icon(
                     _showQuizView ? Icons.chat_bubble_outline : Icons.quiz_outlined,
@@ -1907,29 +2682,84 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               ),
             )
           else if (!showRaw && flowNodes.isNotEmpty)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                for (var i = 0; i < flowNodes.length; i++) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF172630) : Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.teal.withValues(alpha: 0.5)),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF0C1318) : const Color(0xFFF7FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: isDark
+                      ? Colors.tealAccent.withValues(alpha: 0.25)
+                      : Colors.teal.withValues(alpha: 0.3),
+                ),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (var i = 0; i < flowNodes.length; i++) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF162731) : Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isDark
+                              ? Colors.tealAccent.withValues(alpha: 0.45)
+                              : Colors.teal.withValues(alpha: 0.55),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.06),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 20,
+                            height: 20,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: Colors.teal.withValues(alpha: isDark ? 0.25 : 0.14),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '${i + 1}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: isDark ? Colors.tealAccent : Colors.teal.shade800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SelectableText(
+                            flowNodes[i],
+                            textDirection: TextDirection.ltr,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: fg,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    child: SelectableText(
-                      flowNodes[i],
-                      textDirection: TextDirection.ltr,
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg),
-                    ),
-                  ),
-                  if (i < flowNodes.length - 1)
-                    const Icon(Icons.arrow_forward, size: 15, color: Colors.teal),
+                    if (i < flowNodes.length - 1)
+                      Icon(
+                        Icons.trending_flat,
+                        size: 20,
+                        color: isDark ? Colors.tealAccent : Colors.teal,
+                      ),
+                  ],
                 ],
-              ],
+              ),
             )
           else
             SelectableText(
@@ -1965,19 +2795,22 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
     return Align(
       alignment: isUser ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 720),
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isDark ? Colors.white10 : Colors.black12,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isDark ? Colors.white10 : Colors.black12,
+            ),
           ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: IntrinsicWidth(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (existingImages.isNotEmpty) ...[
               Wrap(
@@ -2040,7 +2873,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                   ),
                 ],
               ),
-          ],
+            ],
+            ),
+          ),
         ),
       ),
     );
@@ -2057,30 +2892,10 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: isWide ? 16 : 0,
         title: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
             const Text('net.AI', style: TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: _isConnected
-                    ? Colors.teal.withValues(alpha: 0.16)
-                    : Colors.red.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                _isConnected
-                    ? _t('متصل', 'Connected')
-                    : _t('غير متصل', 'Disconnected'),
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: _isConnected ? Colors.teal : Colors.redAccent,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
           ],
         ),
       ),
@@ -2102,8 +2917,10 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               ),
             ),
           Expanded(
-            child: _showQuizView
-                ? _buildQuizBody()
+            child: _showVideosView
+                ? _buildVideosPageBody()
+                : _showQuizView
+                    ? _buildQuizBody()
                 : Column(
                     children: [
                       Expanded(
@@ -2220,14 +3037,16 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                         padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
                         child: Shortcuts(
                           shortcuts: {
-                            LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyV):
+                            const SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                                const _PasteImageIntent(),
+                            const SingleActivator(LogicalKeyboardKey.keyV, meta: true):
                                 const _PasteImageIntent(),
                           },
                           child: Actions(
                             actions: {
                               _PasteImageIntent: CallbackAction<_PasteImageIntent>(
                                 onInvoke: (_) {
-                                  _pasteClipboardImage();
+                                  _pasteClipboardSmart();
                                   return null;
                                 },
                               ),
@@ -2323,8 +3142,197 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       ),
     );
   }
-}
 
+
+  Future<void> _generateQuiz() async {
+    if (_isGeneratingQuiz) return;
+    setState(() {
+      _isGeneratingQuiz = true;
+      _quizError = null;
+      _quizErrorKind = null;
+    });
+
+    try {
+      List<int>? chapters;
+      if (_quizChaptersMode == 'specific') {
+        final raw = _quizChaptersCtrl.text.trim();
+        final nums = RegExp(r'\d+')
+            .allMatches(raw)
+            .map((m) => int.tryParse(m.group(0) ?? ''))
+            .whereType<int>()
+            .toList();
+        if (nums.isEmpty) {
+          setState(() {
+            _quizErrorKind = 'missing_chapter';
+            _isGeneratingQuiz = false;
+          });
+          return;
+        }
+        for (final n in nums) {
+          if (n < 1 || n > 6) {
+            setState(() {
+              _quizErrorKind = 'invalid_chapter:$n';
+              _isGeneratingQuiz = false;
+            });
+            return;
+          }
+        }
+        chapters = nums;
+      }
+
+      final payload = jsonEncode({
+        'count': _quizCount,
+        'difficulty': _quizDifficulty,
+        'question_type': _quizType,
+        'chapters': chapters,
+        'lang': widget.isArabic ? 'ar' : 'en',
+      });
+
+      http.Response? resp;
+      for (final path in ['/quiz', '/generate-quiz', '/quiz/generate', '/generate_quiz']) {
+        final candidate = await http
+            .post(
+              Uri.parse('${widget.backendUrl}$path'),
+              headers: {'Content-Type': 'application/json'},
+              body: payload,
+            )
+            .timeout(const Duration(seconds: 22));
+        resp = candidate;
+        if (candidate.statusCode != 404) break;
+      }
+
+      if (!mounted || resp == null) return;
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+        final qs = (decoded is Map && decoded['questions'] is List)
+            ? (decoded['questions'] as List)
+            : (decoded is Map && decoded['quiz'] is List)
+                ? (decoded['quiz'] as List)
+                : (decoded is List ? decoded : const []);
+        setState(() {
+          _quizQuestions = qs;
+          _selectedMcqAnswers.clear();
+          _revealedAnswers.clear();
+          _isGeneratingQuiz = false;
+          if (qs.isEmpty) {
+            _quizError = _t(
+              'لم يتم إرجاع أسئلة للكويز. تأكد من تشغيل الباك-إند.',
+              'No quiz questions returned. Ensure backend is running.',
+            );
+          }
+        });
+      } else {
+        setState(() {
+          _quizError = _t(
+            'تعذر توليد الكويز (رمز ${resp!.statusCode}): ${resp.body}',
+            'Failed to generate quiz (status ${resp!.statusCode}): ${resp.body}',
+          );
+          _isGeneratingQuiz = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _quizError = _t(
+          'تعذر الاتصال لتوليد الكويز: $e',
+          'Quiz request failed: $e',
+        );
+        _isGeneratingQuiz = false;
+      });
+    }
+  }
+  Future<void> _renameSession(dynamic s) async {
+    if (s == null || !mounted) return;
+    final String sid = (s.id ?? '').toString();
+    final String currentTitle = (s.title ?? '').toString();
+    final controller = TextEditingController(text: currentTitle);
+
+    final String? newTitle = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          title: Text(_t('إعادة تسمية المحادثة', 'Rename Chat')),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: _t('أدخل اسماً جديداً', 'Enter a new title'),
+            ),
+            onSubmitted: (val) => Navigator.of(dialogCtx).pop(val.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: Text(_t('إلغاء', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(controller.text.trim()),
+              child: Text(_t('حفظ', 'Save')),
+            ),
+          ],
+        );
+      },
+    );
+    controller.dispose();
+
+    if (!mounted || newTitle == null || newTitle.isEmpty) return;
+    setState(() {
+      for (final item in _sessions) {
+        if (item.id.toString() == sid) {
+          item.title = newTitle;
+          break;
+        }
+      }
+    });
+    await _saveSessions();
+  }
+
+  Future<void> _deleteSession(dynamic s) async {
+    if (s == null || !mounted) return;
+    final String sid = (s.id ?? '').toString();
+
+    setState(() {
+      _sessions.removeWhere((item) => item.id.toString() == sid);
+      if (_activeSessionId == sid) {
+        _activeSessionId = _sessions.isNotEmpty ? _sessions.first.id.toString() : '';
+      }
+    });
+
+    if (_sessions.isEmpty) {
+      _createNewSession(switchToChat: false);
+    } else {
+      await _saveSessions();
+    }
+  }
+
+
+  Future<void> _retryFromUserMessage(dynamic msg) async {
+    if (_isSending) return;
+    final text = (msg?.text ?? '').toString().trim();
+    final List<String> imgs = (msg?.imagePaths is List)
+        ? List<String>.from(msg.imagePaths)
+        : const <String>[];
+    if (text.isEmpty && imgs.isEmpty) return;
+    await _dispatchQuestion(
+      text: text,
+      imagePaths: imgs,
+      appendUserBubble: false,
+    );
+  }
+
+  Future<void> _sendMessage() async {
+    if (_isSending) return;
+    final txt = _msgController.text.trim();
+    final imgs = List<String>.from(_attachedImagePaths);
+    if (txt.isEmpty && imgs.isEmpty) return;
+    await _dispatchQuestion(
+      text: txt,
+      imagePaths: imgs,
+      appendUserBubble: true,
+    );
+  }
+
+}
 class _PasteImageIntent extends Intent {
   const _PasteImageIntent();
 }
