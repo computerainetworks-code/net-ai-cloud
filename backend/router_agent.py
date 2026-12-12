@@ -344,7 +344,7 @@ def generate_quiz(
     if q_count not in (5, 10, 20, 30):
         q_count = max(1, min(q_count, 30))
 
-    hard_cap = 45.0 if q_count <= 10 else 85.0
+    hard_cap = 35.0 if q_count <= 10 else 58.0
 
     def _rem() -> float:
         return max(0.0, hard_cap - (time.monotonic() - t_start))
@@ -400,7 +400,7 @@ def generate_quiz(
 
     hints_map = getattr(rag_service, "_CHAPTER_HINTS", {}) if isinstance(getattr(rag_service, "_CHAPTER_HINTS", None), dict) else {}
 
-    def _read_local_ch_snippet(ch_num: int, max_chars: int = 1200) -> str:
+    def _read_local_ch_snippet(ch_num: int, max_chars: int = 850) -> str:
         raw_dir = Path(__file__).resolve().parent.parent / "database" / "raw_materials"
         if not raw_dir.exists():
             return ""
@@ -463,12 +463,12 @@ def generate_quiz(
             if strict_d:
                 txt = format_context_blocks(strict_d[:2]).strip()
                 if txt:
-                    return lbl, txt[:1200]
+                    return lbl, txt[:850]
         except Exception:
             pass
         loc = _read_local_ch_snippet(ch_num, max_chars=1200)
         if loc:
-            return lbl, loc[:1200]
+            return lbl, loc[:850]
         return lbl, chapter_materials[lbl]
 
     m_pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(selected_ch_nums))))
@@ -533,7 +533,7 @@ def generate_quiz(
                     "model": model_name,
                     "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"},
-                    "max_tokens": 2200 if q_count <= 10 else 4400,
+                    "max_tokens": 1500 if q_count <= 10 else 2600,
                     "temperature": 0.4,
                 },
                 timeout=t_s,
@@ -548,7 +548,7 @@ def generate_quiz(
                     "model": model_name,
                     "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"},
-                    "max_tokens": 2200 if q_count <= 10 else 4400,
+                    "max_tokens": 1500 if q_count <= 10 else 2600,
                     "temperature": 0.4,
                 },
                 timeout=t_s,
@@ -694,7 +694,7 @@ def generate_quiz(
                 cnt_c = per_c + (1 if idx_c < rem_c else 0)
                 if cnt_c > 0:
                     plan_lines.append(f'- {c_lbl}: generate EXACTLY {cnt_c} questions with chapter="{c_lbl}" strictly from {c_lbl} material.')
-                mat_sections.append(f"--- {c_lbl} ---\n{(chapter_materials.get(c_lbl) or '')[:1200]}")
+                mat_sections.append(f"--- {c_lbl} ---\n{(chapter_materials.get(c_lbl) or '')[:850]}")
 
             prompt = (
                 f"Generate EXACTLY {w_n} exam questions starting at id {start_id} strictly from each assigned chapter's own material.\n"
@@ -788,7 +788,7 @@ def generate_quiz(
 
     # إكمال العدد المطلوب (مثل 30/30) إذا تبقى نقص وهناك وقت كافٍ
     topup_round = 0
-    while len(merged) < q_count and _rem() >= 8.0 and topup_round < 2:
+    while len(merged) < q_count and _rem() >= 10.0 and topup_round < 1:
         topup_round += 1
         missing = q_count - len(merged)
         extra = _run_batch(available_chapters, missing, len(merged) + 1, topup_round, max_single=min(14.0, _rem() - 2.0))
