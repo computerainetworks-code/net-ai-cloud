@@ -14,7 +14,12 @@ import os
 import requests
 from dotenv import dotenv_values
 from pinecone import Pinecone
-from google import genai
+try:
+    from google import genai
+    from google.genai import types as genai_types
+except Exception:
+    genai = None
+    genai_types = None
 from prompts import SYSTEM_PROMPT, build_rag_prompt
 import re
 
@@ -223,6 +228,8 @@ def generate_grounded_answer(
     math_text: str = "",
     response_language: str = "en",
 ) -> str:
+    if GOOGLE_API_KEY and not GOOGLE_API_KEY.strip().startswith("AIza"):
+        print(f"[WARN] Google_API_KEY does not start with AIza; will fallback if Gemini rejects it.")
     _lang = (response_language or "en").lower()
     _lang_directive = (
         "CRITICAL LANGUAGE INSTRUCTION: The user asked in English without requesting Arabic. "
