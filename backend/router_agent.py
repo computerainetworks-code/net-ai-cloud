@@ -291,7 +291,6 @@ def _parse_quiz_json_safely(raw_text: str):
     except json.JSONDecodeError:
         repaired = _repair_common_json_issues(block)
         return json.loads(repaired)
-
 def generate_quiz(
     count: int = 5,
     difficulty: str = "medium",
@@ -300,7 +299,7 @@ def generate_quiz(
     chapters_text: str = "",
     lang: str = "en",
 ) -> dict:
-    """يولّد كويزاً سريعاً ودقيقاً من مادة شبكات الحاسوب ملتزماً بشابتر كل سؤال دون خلط شباتر."""
+    """يولّد كويزاً سريعاً (خصوصاً 30 سؤالاً) ملتزماً بشابتر كل سؤال دون تجاوز مهلة الاتصال."""
     import json
     import os
     import random
@@ -322,6 +321,12 @@ def generate_quiz(
     except Exception:
         genai = None
         genai_types = None
+
+    overall_start = time.monotonic()
+    overall_budget_s = 34.0
+
+    def _rem_budget() -> float:
+        return overall_budget_s - (time.monotonic() - overall_start)
 
     q_count = int(count or 5)
     if q_count not in (5, 10, 20, 30):
@@ -362,7 +367,7 @@ def generate_quiz(
         else "Write ALL questions, options, answers, and concise explanations strictly in clear technical English."
     )
 
-    def _read_raw_chapter_text(ch_num: int, max_chars: int = 9000) -> str:
+    def _read_raw_chapter_text(ch_num: int, max_chars: int = 3500) -> str:
         raw_dir = Path(__file__).resolve().parent.parent / "database" / "raw_materials"
         if not raw_dir.exists():
             return ""
@@ -372,6 +377,8 @@ def generate_quiz(
         ]
         chunks: list[str] = []
         for f in matched_files:
+            if _rem_budget() < 22.0:
+                break
             suffix = f.suffix.lower()
             if suffix in (".txt", ".md"):
                 try:
@@ -384,7 +391,7 @@ def generate_quiz(
                     reader = pypdf.PdfReader(str(f))
                     buf = []
                     total = 0
-                    for page in reader.pages:
+                    for page in reader.pages[:12]:
                         pt = (page.extract_text() or "").strip()
                         if pt:
                             buf.append(pt)
@@ -402,7 +409,7 @@ def generate_quiz(
         matched_docs: list[dict] = []
         try:
             if hasattr(rag_service, "retrieve_context_by_chapters"):
-                docs = rag_service.retrieve_context_by_chapters("concepts protocols calculations", [ch_num], top_k=10)
+                docs = rag_service.retrieve_context_by_chapters("protocols concepts", [ch_num], top_k=6)
                 for d in docs or []:
                     if not isinstance(d, dict):
                         continue
@@ -413,23 +420,24 @@ def generate_quiz(
 
         ctx_parts: list[str] = []
         if matched_docs:
-            ctx_parts.append(format_context_blocks(matched_docs[:6]))
+            ctx_parts.append(format_context_blocks(matched_docs[:4]))
 
-        raw_txt = _read_raw_chapter_text(ch_num, max_chars=7000)
-        if raw_txt.strip():
-            cleaned_raw = re.sub(r"\n{3,}", "\n\n", raw_txt).strip()
-            ctx_parts.append(f"[{ch_label} Reference Material]\n{cleaned_raw[:6500]}")
+        if not ctx_parts:
+            raw_txt = _read_raw_chapter_text(ch_num, max_chars=3200)
+            if raw_txt.strip():
+                cleaned_raw = re.sub(r"\n{3,}", "\n\n", raw_txt).strip()
+                ctx_parts.append(f"[{ch_label} Material]\n{cleaned_raw[:3000]}")
 
         combined = "\n\n".join(p for p in ctx_parts if p and p.strip())
-        return combined[:8000]
+        return combined[:3500]
 
     chapter_contexts: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=min(6, len(selected_ch_nums))) as ex_ctx:
         fut_ctx = {ex_ctx.submit(_build_strict_chapter_context, n): n for n in selected_ch_nums}
-        for fut in as_completed(fut_ctx, timeout=12.0):
+        for fut in as_completed(fut_ctx, timeout=6.5):
             n = fut_ctx[fut]
             try:
-                chapter_contexts[f"Chapter {n}"] = fut.result(timeout=8.0) or ""
+                chapter_contexts[f"Chapter {n}"] = fut.result(timeout=4.0) or ""
             except Exception:
                 chapter_contexts[f"Chapter {n}"] = ""
 
@@ -440,24 +448,20 @@ def generate_quiz(
         raise ValueError(f"لا توجد مادة متوفرة للشابترات المحددة: {chapters_list}")
 
     diff_guidance = {
-        "easy": "Focus on clear foundational concepts, protocol roles, and direct analytical checks within this specific chapter.",
-        "medium": "Require real numerical calculation or multi-step protocol reasoning (delays, RTT/BDP, TCP cwnd/ssthresh, subnetting/CIDR/prefix matching, link/MAC/switching/error control, application protocols) strictly from THIS chapter. No one-line textbook trivia.",
-        "hard": "Require multi-step quantitative problem solving, edge cases, protocol state/timing trade-offs, and deep technical reasoning strictly from THIS chapter.",
+        "easy": "Focus on clear foundational concepts and protocol roles strictly within this chapter.",
+        "medium": "Require numerical calculation or multi-step protocol reasoning strictly from THIS chapter.",
+        "hard": "Require multi-step quantitative problem solving, edge cases, and protocol trade-offs strictly from THIS chapter.",
     }[diff_norm]
 
     type_rule = {
-        "mcq": 'Every question MUST be multiple-choice (type: "mcq") with 4 distinct options ("A) ...", "B) ...", "C) ...", "D) ...") and no duplicate option meanings.',
-        "solve": 'Every question MUST be a numerical calculation or multi-step problem-solving question (type: "solve") with "options": [] and exact step-by-step numbers in "answer" and "explanation".',
-        "mixed": 'Split roughly 50/50 between "mcq" (4 distinct options: "A) ...", "B) ...", "C) ...", "D) ...") and "solve" ("options": [], concrete calculation or multi-step reasoning with "options": []). Never duplicate option meanings.',
+        "mcq": 'Every question MUST be multiple-choice (type: "mcq") with 4 distinct options ("A) ...", "B) ...", "C) ...", "D) ...").',
+        "solve": 'Every question MUST be a numerical calculation or problem-solving question (type: "solve") with "options": [] and concise steps in "answer" and "explanation".',
+        "mixed": 'Split roughly 50/50 between "mcq" (4 distinct options) and "solve" ("options": [], calculation/problem-solving).',
     }[type_norm]
 
-    GROQ_MODELS = ["llama-3.3-70b-versatile", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
-    OPENROUTER_MODELS = [
-        "meta-llama/llama-3.3-70b-instruct:free",
-        "nvidia/nemotron-3.5-lightning:free",
-        "meta/muse-ember-1.1:free",
-    ]
-    GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"]
+    GROQ_MODELS = ["llama-3.3-70b-versatile", "openai/gpt-oss-20b"]
+    GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash"]
+    OPENROUTER_MODELS = ["nvidia/nemotron-3.5-lightning:free", "meta-llama/llama-3.3-70b-instruct:free"]
 
     def _get_env_key(*names: str) -> str:
         for name in names:
@@ -472,7 +476,7 @@ def generate_quiz(
         parts = [x.strip() for x in raw_val.replace("\n", ",").replace(";", ",").split(",")]
         return [x for x in parts if x]
 
-    def _call_groq_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 14.0) -> str:
+    def _call_groq_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 9.0) -> str:
         r = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -480,7 +484,7 @@ def generate_quiz(
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "max_tokens": 8192,
+                "max_tokens": 4500,
                 "temperature": 0.25,
             },
             timeout=timeout_s,
@@ -488,7 +492,7 @@ def generate_quiz(
         r.raise_for_status()
         return (r.json()["choices"][0]["message"]["content"] or "").strip()
 
-    def _call_openrouter_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 16.0) -> str:
+    def _call_openrouter_model(prompt: str, api_key: str, model_name: str, timeout_s: float = 10.0) -> str:
         r = requests.post(
             "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -496,7 +500,7 @@ def generate_quiz(
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "max_tokens": 8192,
+                "max_tokens": 4500,
                 "temperature": 0.25,
             },
             timeout=timeout_s,
@@ -525,8 +529,8 @@ def generate_quiz(
         return txt_out
 
     groq_keys = _split_keys(_get_env_key("Groq_API_KEY", "GROQ_API_KEY"))
-    or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
     g_keys = _split_keys(_get_env_key("Google_API_KEY", "GOOGLE_API_KEY") or (GOOGLE_API_KEY or ""))
+    or_keys = _split_keys(_get_env_key("OpenRouter_API_KEY", "OPENROUTER_API_KEY") or (OPENROUTER_API_KEY or ""))
 
     provider_pools: list[tuple[str, str, list[str]]] = []
     for k in groq_keys:
@@ -537,10 +541,9 @@ def generate_quiz(
         provider_pools.append(("openrouter", k, OPENROUTER_MODELS))
 
     if not provider_pools:
-        raise RuntimeError("No LLM API key configured (Groq_API_KEY / Google_API_KEY / OpenRouter_API_KEY).")
+        raise RuntimeError("No LLM API key configured.")
 
-    def _invoke_llm_for_chapter(prompt: str, preferred_slot: int = 0, budget_s: float = 28.0) -> str:
-        deadline = time.monotonic() + budget_s
+    def _invoke_llm_fast(prompt: str, preferred_slot: int = 0) -> str:
         n_pools = len(provider_pools)
         start_idx = preferred_slot % n_pools
         ordered_pools = provider_pools[start_idx:] + provider_pools[:start_idx]
@@ -548,10 +551,10 @@ def generate_quiz(
 
         for kind, api_key, models in ordered_pools:
             for m_name in models:
-                rem_t = deadline - time.monotonic()
-                if rem_t <= 1.5:
+                rem = _rem_budget()
+                if rem <= 2.0:
                     break
-                t_call = max(4.0, min(18.0, rem_t))
+                t_call = max(3.5, min(11.0, rem - 1.0))
                 try:
                     if kind == "groq":
                         out = _call_groq_model(prompt, api_key, m_name, timeout_s=t_call)
@@ -566,32 +569,30 @@ def generate_quiz(
                     continue
         raise RuntimeError(f"LLM generation failed: {last_err}")
 
-    def _call_single_chapter_batch(ch_label: str, batch_n: int, start_index: int, slot_idx: int) -> list[dict]:
+    def _call_chapter_batch(ch_label: str, batch_n: int, start_index: int, slot_idx: int) -> list[dict]:
+        if _rem_budget() <= 3.0:
+            return []
         ch_mat = (chapter_contexts.get(ch_label) or "").strip()
         if not ch_mat:
-            raise ValueError(f"Empty material for {ch_label}")
+            return []
 
         prompt = (
-            f"You are an expert Computer Networks professor creating high-rigor exam questions for {ch_label} ONLY.\n"
-            f"Generate EXACTLY {batch_n} distinct, high-quality questions starting at id {start_index}.\n"
-            f"ABSOLUTE CHAPTER ISOLATION: Every single question MUST be based strictly on {ch_label}'s own material below. "
-            f"Do NOT bring concepts, protocols, formulas, or examples from any other chapter.\n"
-            f"Do NOT mention 'In {ch_label}' or 'According to the material' awkwardly; write clean, direct, self-contained questions.\n"
-            f"Verify that 'answer' and 'explanation' are mathematically and logically consistent with zero contradictions.\n"
+            f"Create EXACTLY {batch_n} strong Computer Networks exam questions for {ch_label} ONLY, starting at id {start_index}.\n"
+            f"STRICT ISOLATION: Every question MUST belong strictly to {ch_label} material below. No cross-chapter concepts.\n"
+            f"Keep questions direct and concise, with consistent 'answer' and short 'explanation'.\n"
             f"Difficulty: {diff_norm}. {diff_guidance}\n"
-            f"Question type rule: {type_rule}\n"
+            f"Type rule: {type_rule}\n"
             f"{lang_rule}\n"
-            f"=== {ch_label} MATERIAL ONLY ===\n"
-            f"{ch_mat[:5500]}\n"
-            f"=== END OF {ch_label} MATERIAL ===\n\n"
-            "Return ONLY valid JSON with this exact structure:\n"
+            f"=== {ch_label} MATERIAL ===\n"
+            f"{ch_mat[:2600]}\n"
+            "Return ONLY valid JSON:\n"
             '{"questions": ['
             f'{{"id": {start_index}, "chapter": "{ch_label}", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "A) ...", "explanation": "..."}},'
             f'{{"id": {start_index + 1}, "chapter": "{ch_label}", "type": "solve", "question": "...", "options": [], "answer": "...", "explanation": "..."}}'
             ']}'
         )
 
-        raw_text = _invoke_llm_for_chapter(prompt, preferred_slot=slot_idx, budget_s=32.0)
+        raw_text = _invoke_llm_fast(prompt, preferred_slot=slot_idx)
         parsed = _parse_quiz_json_safely(raw_text)
         questions = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
         out_items: list[dict] = []
@@ -601,8 +602,6 @@ def generate_quiz(
                     q_copy = dict(q_obj)
                     q_copy["chapter"] = ch_label
                     out_items.append(q_copy)
-        if not out_items:
-            raise ValueError(f"Empty questions returned for {ch_label}")
         return out_items
 
     def _normalize_item(item: dict, q_num: int, forced_ch: str) -> dict | None:
@@ -668,10 +667,11 @@ def generate_quiz(
         target_ch = ch_cycle[idx % len(ch_cycle)]
         per_ch_counts[target_ch] += 1
 
+    # دفعات متوازنة لتقليل عدد الطلبات الإجمالي مع 30 سؤالاً
     batch_tasks: list[tuple[str, int, int, int]] = []
     cur_q_idx = 1
     slot_counter = 0
-    max_per_batch = 6 if q_count >= 20 else 5
+    max_per_batch = 10 if q_count >= 20 else 5
 
     for ch in active_chapters:
         rem = per_ch_counts[ch]
@@ -685,54 +685,20 @@ def generate_quiz(
     collected_by_ch: dict[str, list[dict]] = {ch: [] for ch in active_chapters}
     seen_questions: set[str] = set()
 
-    workers = min(6, max(1, len(batch_tasks)))
+    workers = min(4, max(1, len(batch_tasks)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         fut_to_task = {
-            pool.submit(_call_single_chapter_batch, ch_lbl, b_n, s_idx, sl_idx): (ch_lbl, b_n, sl_idx)
+            pool.submit(_call_chapter_batch, ch_lbl, b_n, s_idx, sl_idx): (ch_lbl, b_n, sl_idx)
             for ch_lbl, b_n, s_idx, sl_idx in batch_tasks
         }
-        for fut in as_completed(fut_to_task, timeout=45.0):
-            ch_lbl, _, _ = fut_to_task[fut]
-            try:
-                raw_items = fut.result(timeout=35.0)
-            except Exception:
-                continue
-            for raw_q in raw_items:
-                if len(collected_by_ch[ch_lbl]) >= per_ch_counts[ch_lbl]:
-                    break
-                norm = _normalize_item(raw_q, 0, ch_lbl)
-                if not norm:
-                    continue
-                q_key = " ".join(norm["question"].lower().split())
-                if q_key in seen_questions:
-                    continue
-                seen_questions.add(q_key)
-                collected_by_ch[ch_lbl].append(norm)
-
-    retry_round = 0
-    while sum(len(v) for v in collected_by_ch.values()) < q_count and retry_round < 3:
-        retry_round += 1
-        deficit_tasks: list[tuple[str, int, int, int]] = []
-        for ch in active_chapters:
-            missing = per_ch_counts[ch] - len(collected_by_ch[ch])
-            if missing > 0:
-                deficit_tasks.append((ch, min(6, missing), 1, slot_counter + retry_round))
-                slot_counter += 1
-        if not deficit_tasks:
-            break
-
-        with ThreadPoolExecutor(max_workers=min(4, len(deficit_tasks))) as pool:
-            futs = {
-                pool.submit(_call_single_chapter_batch, ch_lbl, b_n, s_idx, sl_idx): ch_lbl
-                for ch_lbl, b_n, s_idx, sl_idx in deficit_tasks
-            }
-            for fut in as_completed(futs, timeout=35.0):
-                ch_lbl = futs[fut]
+        try:
+            for fut in as_completed(fut_to_task, timeout=max(6.0, _rem_budget())):
+                ch_lbl, _, _ = fut_to_task[fut]
                 try:
-                    extra_items = fut.result(timeout=30.0)
+                    raw_items = fut.result(timeout=max(2.0, _rem_budget()))
                 except Exception:
                     continue
-                for raw_q in extra_items:
+                for raw_q in raw_items:
                     if len(collected_by_ch[ch_lbl]) >= per_ch_counts[ch_lbl]:
                         break
                     norm = _normalize_item(raw_q, 0, ch_lbl)
@@ -743,39 +709,18 @@ def generate_quiz(
                         continue
                     seen_questions.add(q_key)
                     collected_by_ch[ch_lbl].append(norm)
+        except Exception:
+            pass
 
     final_questions: list[dict] = []
     for ch in active_chapters:
         final_questions.extend(collected_by_ch[ch][: per_ch_counts[ch]])
 
-    if len(final_questions) < q_count:
-        for ch in active_chapters:
-            needed_more = q_count - len(final_questions)
-            if needed_more <= 0:
-                break
-            try:
-                extra_raw = _call_single_chapter_batch(
-                    ch, min(5, needed_more), len(final_questions) + 1, slot_counter + len(final_questions)
-                )
-                for raw_q in extra_raw:
-                    if len(final_questions) >= q_count:
-                        break
-                    norm = _normalize_item(raw_q, 0, ch)
-                    if not norm:
-                        continue
-                    q_key = " ".join(norm["question"].lower().split())
-                    if q_key in seen_questions:
-                        continue
-                    seen_questions.add(q_key)
-                    final_questions.append(norm)
-            except Exception:
-                continue
-
     for idx, item in enumerate(final_questions, 1):
         item["id"] = idx
 
     if not final_questions:
-        raise RuntimeError("Failed to generate valid chapter-isolated quiz questions from the configured LLM providers.")
+        raise RuntimeError("Timed out or failed to generate quiz questions within server budget.")
 
     return {
         "count": len(final_questions),
