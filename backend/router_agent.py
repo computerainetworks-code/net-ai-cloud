@@ -299,7 +299,7 @@ def generate_quiz(
     chapters_text: str = "",
     lang: str = "en",
 ) -> dict:
-    """يولّد كويزاً (حتى 30 سؤالاً خلال ~20-30 ثانية) من مادة الشباتر الفعلية مع عزل صارم وجودة عالية."""
+    """يولّد كويزاً من المادة الفعلية (حتى 30 سؤالاً خلال ~25-30 ثانية) مع التزام أفضل بالعدد والشباتر."""
     import os
     import re
     import time
@@ -321,7 +321,7 @@ def generate_quiz(
         genai_types = None
 
     t_start = time.monotonic()
-    total_budget = 27.5
+    total_budget = 28.0
 
     def _rem() -> float:
         return max(0.0, total_budget - (time.monotonic() - t_start))
@@ -363,7 +363,7 @@ def generate_quiz(
         else "Write ALL questions, options, answers, and concise explanations strictly in clear technical English."
     )
 
-    def _read_local_ch_snippet(ch_num: int, max_chars: int = 1800) -> str:
+    def _read_local_ch_snippet(ch_num: int, max_chars: int = 1600) -> str:
         raw_dir = Path(__file__).resolve().parent.parent / "database" / "raw_materials"
         if not raw_dir.exists():
             return ""
@@ -372,7 +372,7 @@ def generate_quiz(
             if re.search(rf"(?:chapter|ch)[_\s-]*0*{ch_num}(?!\d)", f.name, flags=re.IGNORECASE)
         ]
         for f in files:
-            if _rem() < 18.0:
+            if _rem() < 20.0:
                 break
             suf = f.suffix.lower()
             if suf in (".txt", ".md"):
@@ -388,7 +388,7 @@ def generate_quiz(
                     reader = pypdf.PdfReader(str(f))
                     buf = []
                     tot = 0
-                    for pg in reader.pages[:6]:
+                    for pg in reader.pages[:5]:
                         pt = (pg.extract_text() or "").strip()
                         if pt:
                             buf.append(pt)
@@ -403,7 +403,6 @@ def generate_quiz(
 
     chapter_materials: dict[str, str] = {f"Chapter {n}": "" for n in selected_ch_nums}
 
-    # جلب المادة لكل شابتر ضمن مهلة قصيرة (~5.5s كحد أقصى)
     def _fetch_one_ch(ch_num: int) -> tuple[str, str]:
         lbl = f"Chapter {ch_num}"
         hints_map = getattr(rag_service, "_CHAPTER_HINTS", {}) if isinstance(getattr(rag_service, "_CHAPTER_HINTS", None), dict) else {}
@@ -429,10 +428,10 @@ def generate_quiz(
             if strict_d:
                 txt = format_context_blocks(strict_d[:2]).strip()
                 if txt:
-                    return lbl, txt[:1600]
+                    return lbl, txt[:1500]
         except Exception:
             pass
-        loc = _read_local_ch_snippet(ch_num, max_chars=1600)
+        loc = _read_local_ch_snippet(ch_num, max_chars=1500)
         if loc:
             return lbl, f"[{lbl} Material]\n{loc}"
         return lbl, ""
@@ -441,10 +440,10 @@ def generate_quiz(
     try:
         f_map = {mat_pool.submit(_fetch_one_ch, n): n for n in selected_ch_nums}
         for fut in f_map:
-            if _rem() < 18.0:
+            if _rem() < 20.0:
                 break
             try:
-                lbl, mat_str = fut.result(timeout=min(5.5, max(0.5, _rem() - 18.0)))
+                lbl, mat_str = fut.result(timeout=min(5.0, max(0.5, _rem() - 20.0)))
                 if mat_str:
                     chapter_materials[lbl] = mat_str
             except Exception:
@@ -498,7 +497,7 @@ def generate_quiz(
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "max_tokens": 4500,
+                "max_tokens": 6000,
                 "temperature": 0.25,
             },
             timeout=timeout_s,
@@ -514,7 +513,7 @@ def generate_quiz(
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "max_tokens": 4500,
+                "max_tokens": 6000,
                 "temperature": 0.25,
             },
             timeout=timeout_s,
@@ -633,27 +632,23 @@ def generate_quiz(
             "explanation": exp or ans,
         }
 
-    # تقسيم إلى 3 دفعات كحد أقصى (مثلاً 10+10+10 لـ 30 سؤالاً) لتوازن السرعة والجودة ضمن 30 ثانية
+    # تقسيم الطلب إلى دفعات صغيرة وموزعة لتغطية الشباتر وزيادة نسبة الوصول للعدد الكامل
+    n_batches = 4 if q_count >= 20 else (3 if q_count >= 10 else 1)
+    n_batches = min(n_batches, q_count)
     batches: list[tuple[list[str], int, int, int]] = []
-    if q_count >= 15 and len(available_chapters) >= 3:
-        n_batches = 3
-        b_size = q_count // n_batches
+
+    if n_batches > 1:
+        base_b = q_count // n_batches
         rem_b = q_count % n_batches
-        ch_chunks: list[list[str]] = [[] for _ in range(n_batches)]
+        ch_buckets: list[list[str]] = [[] for _ in range(n_batches)]
         for idx_c, c_lbl in enumerate(available_chapters):
-            ch_chunks[idx_c % n_batches].append(c_lbl)
+            ch_buckets[idx_c % n_batches].append(c_lbl)
         cur_id = 1
         for bi in range(n_batches):
-            cnt_i = b_size + (1 if bi < rem_b else 0)
-            c_group = ch_chunks[bi] or available_chapters
-            batches.append((c_group, cnt_i, cur_id, bi))
+            cnt_i = base_b + (1 if bi < rem_b else 0)
+            c_grp = ch_buckets[bi] or available_chapters
+            batches.append((c_grp, cnt_i, cur_id, bi))
             cur_id += cnt_i
-    elif len(available_chapters) >= 2 and q_count >= 10:
-        mid = len(available_chapters) // 2
-        n_a = q_count // 2
-        n_b = q_count - n_a
-        batches.append((available_chapters[:mid], n_a, 1, 0))
-        batches.append((available_chapters[mid:], n_b, n_a + 1, 1))
     else:
         batches.append((available_chapters, q_count, 1, 0))
 
@@ -668,11 +663,11 @@ def generate_quiz(
             cnt_c = per_c + (1 if idx_c < rem_c else 0)
             if cnt_c > 0:
                 plan_lines.append(f'- {c_lbl}: generate {cnt_c} questions with chapter="{c_lbl}" strictly from {c_lbl} material.')
-            mat_sections.append(f"--- {c_lbl} ---\n{(chapter_materials.get(c_lbl) or '')[:1400]}")
+            mat_sections.append(f"--- {c_lbl} ---\n{(chapter_materials.get(c_lbl) or '')[:1200]}")
 
         prompt = (
             f"Generate EXACTLY {b_n} high-quality exam questions starting at id {start_id} strictly from the chapter material below.\n"
-            f"STRICT CHAPTER ISOLATION: Each question's 'chapter' MUST match its assigned chapter material with zero cross-chapter mixing.\n"
+            f"STRICT CHAPTER ISOLATION: Each question's 'chapter' MUST match its assigned chapter material without mixing other chapters.\n"
             + "\n".join(plan_lines)
             + f"\nDifficulty: {diff_norm}. {diff_guidance}\n"
             f"Type rule: {type_rule}\n"
@@ -701,7 +696,7 @@ def generate_quiz(
     merged: list[dict] = []
     seen_q: set[str] = set()
 
-    pool = ThreadPoolExecutor(max_workers=len(batches))
+    pool = ThreadPoolExecutor(max_workers=min(4, len(batches)))
     try:
         futs = [pool.submit(_run_batch, b_chs, b_n, sid, sl) for b_chs, b_n, sid, sl in batches]
         for fut in futs:
