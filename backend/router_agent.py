@@ -299,8 +299,9 @@ def generate_quiz(
     chapters_text: str = "",
     lang: str = "en",
 ) -> dict:
-    """توليد كويز موثوق وسريع من المادة الفعلية مع دعم .env ومفاتيح متعددة ومنع futures unfinished."""
+    """توليد كويز دقيق من مادة كل شابتر، بدون ذكر الشابتر في السؤال، بترتيب عشوائي، وشرح مركز مع مرجع الشابتر."""
     import os
+    import random
     import re
     import time
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -320,7 +321,6 @@ def generate_quiz(
         genai = None
         genai_types = None
 
-    # تحميل ملف .env تلقائياً إذا كانت المتغيرات غير محمّلة بعد
     for env_candidate in (
         Path(__file__).resolve().parent / ".env",
         Path(__file__).resolve().parent.parent / ".env",
@@ -340,7 +340,7 @@ def generate_quiz(
                 pass
 
     t_start = time.monotonic()
-    hard_cap = 95.0
+    hard_cap = 45.0 if int(count or 5) <= 10 else 75.0
 
     def _rem() -> float:
         return max(0.0, hard_cap - (time.monotonic() - t_start))
@@ -393,14 +393,14 @@ def generate_quiz(
 
     lang_norm = "ar" if (lang or "").strip().lower().startswith("ar") else "en"
     lang_rule = (
-        "Write ALL questions, options, answers, and concise explanations in clear Arabic with accurate English networking terms where needed."
+        "Write ALL questions, options, answers, and explanations in clear Arabic with accurate English networking terms where needed."
         if lang_norm == "ar"
-        else "Write ALL questions, options, answers, and concise explanations strictly in clear technical English."
+        else "Write ALL questions, options, answers, and explanations strictly in clear technical English."
     )
 
     hints_map = getattr(rag_service, "_CHAPTER_HINTS", {}) if isinstance(getattr(rag_service, "_CHAPTER_HINTS", None), dict) else {}
 
-    def _read_local_ch_snippet(ch_num: int, max_chars: int = 1400) -> str:
+    def _read_local_ch_snippet(ch_num: int, max_chars: int = 950) -> str:
         raw_dir = Path(__file__).resolve().parent.parent / "database" / "raw_materials"
         if not raw_dir.exists():
             return ""
@@ -436,7 +436,7 @@ def generate_quiz(
         return ""
 
     chapter_materials: dict[str, str] = {
-        f"Chapter {n}": f"[Chapter {n} Topics]\n{str(hints_map.get(n) or 'Computer Networks').strip()}"
+        f"Chapter {n}": f"Core topics: {str(hints_map.get(n) or 'Computer Networks').strip()}"
         for n in selected_ch_nums
     }
 
@@ -463,12 +463,12 @@ def generate_quiz(
             if strict_d:
                 txt = format_context_blocks(strict_d[:2]).strip()
                 if txt:
-                    return lbl, txt[:1350]
+                    return lbl, txt[:950]
         except Exception:
             pass
-        loc = _read_local_ch_snippet(ch_num, max_chars=1350)
+        loc = _read_local_ch_snippet(ch_num, max_chars=950)
         if loc:
-            return lbl, f"[{lbl} Material]\n{loc}"
+            return lbl, loc[:950]
         return lbl, chapter_materials[lbl]
 
     m_pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(selected_ch_nums))))
@@ -498,15 +498,15 @@ def generate_quiz(
     available_chapters = [f"Chapter {n}" for n in selected_ch_nums]
 
     diff_guidance = {
-        "easy": "Clear conceptual questions grounded in the assigned chapter material.",
-        "medium": "Substantial numerical calculations and multi-step protocol questions grounded in the assigned chapter material.",
-        "hard": "Rigorous, technically accurate multi-step quantitative problems, protocol mechanics, and edge cases grounded in the assigned chapter material.",
+        "easy": "Clear conceptual exam questions on core mechanisms covered in this chapter (never ask about section numbers, outlines, or table of contents).",
+        "medium": "Substantial protocol behavior and multi-step analytical/numerical problems grounded in this chapter.",
+        "hard": "Challenging university-level networking exam questions and multi-step quantitative/protocol mechanics problems grounded strictly in this chapter, with strong distractors and full step-by-step reasoning.",
     }[diff_norm]
 
     type_rule = {
-        "mcq": 'Every question MUST be type "mcq" with 4 distinct options ("A) ...", "B) ...", "C) ...", "D) ...").',
-        "solve": 'Every question MUST be type "solve" with "options": [] and clear calculation/steps in "answer" and "explanation".',
-        "mixed": 'Roughly half "mcq" (4 distinct options) and half "solve" ("options": [], calculation/problem-solving with "options": []).',
+        "mcq": 'Every question MUST be type "mcq" with 4 distinct technical options ("A) ...", "B) ...", "C) ...", "D) ...").',
+        "solve": 'Every question MUST be type "solve" with "options": [] and a clear problem/calculation/analysis prompt with step-by-step derivation in "answer" and "explanation".',
+        "mixed": 'Roughly half "mcq" (4 distinct options) and half "solve" ("options": [], clear calculation/problem-solving questions with "options": []).',
     }[type_norm]
 
     groq_keys = _split_keys(_env_ci("Groq_API_KEY", "GROQ_API_KEY"))
@@ -533,8 +533,8 @@ def generate_quiz(
                     "model": model_name,
                     "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"},
-                    "max_tokens": 7000,
-                    "temperature": 0.25,
+                    "max_tokens": 1800 if q_count <= 10 else 3600,
+                    "temperature": 0.35,
                 },
                 timeout=t_s,
             )
@@ -548,8 +548,8 @@ def generate_quiz(
                     "model": model_name,
                     "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"},
-                    "max_tokens": 7000,
-                    "temperature": 0.25,
+                    "max_tokens": 1800 if q_count <= 10 else 3600,
+                    "temperature": 0.35,
                 },
                 timeout=t_s,
             )
@@ -561,7 +561,7 @@ def generate_quiz(
         g_cfg = None
         if genai_types is not None:
             try:
-                g_cfg = genai_types.GenerateContentConfig(response_mime_type="application/json", temperature=0.25)
+                g_cfg = genai_types.GenerateContentConfig(response_mime_type="application/json", temperature=0.35)
             except Exception:
                 g_cfg = None
         resp = (
@@ -584,7 +584,7 @@ def generate_quiz(
             rem = _rem()
             if rem <= 2.0:
                 break
-            t_c = min(32.0, max(8.0, rem - 1.0)) if idx_try == 0 else min(22.0, max(6.0, rem - 1.0))
+            t_c = min(16.0, max(5.0, rem - 1.0)) if idx_try == 0 else min(11.0, max(4.0, rem - 1.0))
             try:
                 out = _call_provider(prompt, kind, api_key, m_name, t_c)
                 if out and out.strip():
@@ -594,11 +594,54 @@ def generate_quiz(
                 continue
         raise RuntimeError(f"LLM providers failed: {last_err}")
 
+    def _strip_chapter_from_question(txt: str) -> str:
+        cleaned = re.sub(
+            r"\b(?:according to|in|from|within|under|of)\s+(?:the\s+)?(?:chapter|ch\.?)\s*0*[1-6](?:\s+outline)?\b[:,\-\s]*",
+            " ",
+            txt,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"\b(?:chapter|ch\.?)\s*0*[1-6]\b", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\bشابتر\s*0*[1-6]\b", "", cleaned)
+        cleaned = re.sub(r"\bsection\s+\d+(?:\.\d+)?\b", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+([,?.!:])", r"\1", cleaned)
+        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,:-")
+        if cleaned and cleaned[0].islower():
+            cleaned = cleaned[0].upper() + cleaned[1:]
+        return cleaned
+
+    def _ensure_chapter_in_explanation(exp_txt: str, ans_txt: str, ch_lbl: str, q_tp: str) -> str:
+        base = exp_txt.strip() or ans_txt.strip()
+        if not base:
+            base = ans_txt.strip()
+        if re.search(rf"\b{re.escape(ch_lbl)}\b", base, flags=re.IGNORECASE):
+            return base
+        prefix = f"[{ch_lbl}] " if q_tp == "mcq" else f"[{ch_lbl} - Solution] "
+        return f"{prefix}{base}"
+
+    def _ensure_chapter_ref(exp_txt: str, ans_txt: str, ch_lbl: str) -> str:
+        base = (exp_txt or "").strip() or (ans_txt or "").strip()
+        if not base:
+            return f"[{ch_lbl}]"
+        if re.search(rf"\b{re.escape(ch_lbl)}\b", base, flags=re.IGNORECASE):
+            return base
+        return f"[{ch_lbl}] {base}"
+
     def _norm_q(item: dict, q_num: int, allowed_chs: list[str], fallback_ch: str) -> dict | None:
         if not isinstance(item, dict):
             return None
-        q_txt = _sanitize_quiz_text(str(item.get("question") or "").strip())
-        if len(q_txt) < 6:
+        q_txt = _strip_chapter_from_question(_sanitize_quiz_text(str(item.get("question") or "").strip()))
+        if len(q_txt) < 15:
+            return None
+        low_q = q_txt.lower()
+        if any(bad in low_q for bad in (
+            "which section number",
+            "section number is dedicated",
+            "chapter outline",
+            "table of contents",
+            "listed under section",
+            "list the exact three",
+        )):
             return None
 
         raw_ch = _sanitize_quiz_text(str(item.get("chapter") or "").strip())
@@ -617,7 +660,7 @@ def generate_quiz(
         opts: list[str] = []
         seen_bodies: set[str] = set()
         for o in raw_opts:
-            co = _sanitize_quiz_text(str(o).strip())
+            co = _strip_chapter_from_question(_sanitize_quiz_text(str(o).strip()))
             if not co:
                 continue
             bkey = " ".join(re.sub(r"^[A-Da-d][\).:\-]\s*", "", co).strip().lower().split())
@@ -627,23 +670,17 @@ def generate_quiz(
             opts.append(co)
 
         ans = _sanitize_quiz_text(str(item.get("answer") or "").strip())
-        exp = _sanitize_quiz_text(str(item.get("explanation") or "").strip())
-        if not ans and not exp:
+        exp_raw = _sanitize_quiz_text(str(item.get("explanation") or "").strip())
+        if not ans and not exp_raw:
             return None
 
         if q_tp == "solve":
             opts = []
-        elif len(opts) < 4:
-            letters = ["A) ", "B) ", "C) ", "D) "]
-            while len(opts) < 4:
-                idx_o = len(opts)
-                filler = ans if (idx_o == 0 and ans) else f"Option {idx_o + 1}"
-                bkey = " ".join(re.sub(r"^[A-Da-d][\).:\-]\s*", "", filler).strip().lower().split())
-                if bkey not in seen_bodies:
-                    seen_bodies.add(bkey)
-                    opts.append(f"{letters[idx_o]}{filler}")
-                else:
-                    opts.append(f"{letters[idx_o]}Choice {idx_o + 1}")
+        else:
+            if len(opts) < 4:
+                return None
+
+        exp_final = _ensure_chapter_in_explanation(exp_raw, ans, chosen_ch, q_tp)
 
         return {
             "id": q_num,
@@ -651,12 +688,10 @@ def generate_quiz(
             "type": q_tp,
             "question": q_txt,
             "options": opts[:4] if q_tp == "mcq" else [],
-            "answer": ans or exp,
-            "explanation": exp or ans,
+            "answer": ans or exp_final,
+            "explanation": exp_final,
         }
 
-    # 5 أو 10 -> مفتاح واحد سريع (index 0)
-    # 20 أو 30 -> 3 مفاتيح متوازية لتوزيع الشباتر وتقليل الحمل
     n_workers = 3 if q_count >= 20 else 1
     n_workers = min(n_workers, q_count)
     worker_tasks: list[tuple[list[str], int, int, int]] = []
@@ -687,12 +722,15 @@ def generate_quiz(
             for idx_c, c_lbl in enumerate(w_chs):
                 cnt_c = per_c + (1 if idx_c < rem_c else 0)
                 if cnt_c > 0:
-                    plan_lines.append(f'- {c_lbl}: generate EXACTLY {cnt_c} questions with chapter="{c_lbl}" strictly from {c_lbl} material.')
-                mat_sections.append(f"--- {c_lbl} ---\n{(chapter_materials.get(c_lbl) or '')[:1350]}")
+                    plan_lines.append(f'- {c_lbl}: generate EXACTLY {cnt_c} core exam questions with chapter="{c_lbl}" strictly from {c_lbl} material.')
+                mat_sections.append(f"--- {c_lbl} ---\n{(chapter_materials.get(c_lbl) or '')[:950]}")
 
             prompt = (
-                f"Generate EXACTLY {w_n} exam questions starting at id {start_id} strictly from the assigned chapter material below.\n"
-                f"STRICT CHAPTER ISOLATION: Each question's 'chapter' MUST match its assigned chapter material.\n"
+                f"Generate EXACTLY {w_n} exam questions starting at id {start_id} strictly from each assigned chapter's own material below.\n"
+                "STRICT RULES:\n"
+                "1. NEVER write 'Chapter X', 'Ch X', 'شابتر X', or section numbers inside 'question' or 'options' (the UI already shows the chapter badge).\n"
+                "2. Isolate each chapter strictly: do NOT pull details from other chapters; focus on core concepts, protocols, mechanisms, and calculations actually explained in that chapter.\n"
+                "3. Keep 'explanation' focused and thorough: clearly state why the answer is right and show step-by-step reasoning/calculation, while mentioning the source chapter reference concisely.\n"
                 + "\n".join(plan_lines)
                 + f"\nDifficulty: {diff_norm}. {diff_guidance}\n"
                 f"Type rule: {type_rule}\n"
@@ -756,11 +794,13 @@ def generate_quiz(
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    for i, item in enumerate(merged, 1):
-        item["id"] = i
-
     if not merged:
         raise RuntimeError("Failed to generate quiz questions from course material.")
+
+    # خلط ترتيب الأسئلة عشوائياً حتى لا تظهر مجمعة حسب الشابتر
+    random.shuffle(merged)
+    for i, item in enumerate(merged, 1):
+        item["id"] = i
 
     used_ch_nums = sorted({
         int(re.search(r"(\d+)", str(q.get("chapter") or "")).group(1))
