@@ -299,11 +299,12 @@ def generate_quiz(
     chapters_text: str = "",
     lang: str = "en",
 ) -> dict:
-    """يولّد كويزاً سريعاً (حوالي 12-20 ثانية لـ 30 سؤالاً) ملتزماً بشابتر كل سؤال وبجودة قوية."""
+    """يولّد كويزاً معتمداً على مادة الشباتر الفعلية فقط مع عزل كل شابتر وسرعة مناسبة."""
     import os
     import re
     import time
     from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
     import requests
     import rag_service
     from rag_service import (
@@ -320,7 +321,7 @@ def generate_quiz(
         genai_types = None
 
     t_start = time.monotonic()
-    total_budget = 18.5
+    total_budget = 19.5
 
     def _rem() -> float:
         return max(0.0, total_budget - (time.monotonic() - t_start))
@@ -355,8 +356,6 @@ def generate_quiz(
         mode_norm = "all"
         selected_ch_nums = [1, 2, 3, 4, 5, 6]
 
-    chapters_list = [f"Chapter {n}" for n in selected_ch_nums]
-
     lang_norm = "ar" if (lang or "").strip().lower().startswith("ar") else "en"
     lang_rule = (
         "Write ALL questions, options, answers, and concise explanations in clear Arabic with accurate English networking terms where needed."
@@ -364,61 +363,115 @@ def generate_quiz(
         else "Write ALL questions, options, answers, and concise explanations strictly in clear technical English."
     )
 
-    def _fetch_ch_context(ch_num: int) -> str:
-        if _rem() < 11.0:
+    def _read_local_material(ch_num: int, max_chars: int = 2200) -> str:
+        raw_dir = Path(__file__).resolve().parent.parent / "database" / "raw_materials"
+        if not raw_dir.exists():
             return ""
+        files = [
+            f for f in sorted(raw_dir.glob("*"))
+            if re.search(rf"(?:chapter|ch)[_\s-]*0*{ch_num}(?!\d)", f.name, flags=re.IGNORECASE)
+        ]
+        parts: list[str] = []
+        for f in files:
+            if _rem() < 12.0:
+                break
+            suf = f.suffix.lower()
+            if suf in (".txt", ".md"):
+                try:
+                    parts.append(f.read_text(encoding="utf-8", errors="ignore")[:max_chars])
+                except Exception:
+                    pass
+            elif suf == ".pdf":
+                try:
+                    import pypdf
+                    reader = pypdf.PdfReader(str(f))
+                    buf = []
+                    tot = 0
+                    for pg in reader.pages[:8]:
+                        pt = (pg.extract_text() or "").strip()
+                        if pt:
+                            buf.append(pt)
+                            tot += len(pt)
+                        if tot >= max_chars:
+                            break
+                    if buf:
+                        parts.append("\n".join(buf)[:max_chars])
+                except Exception:
+                    pass
+        return "\n\n".join(parts)[:max_chars].strip()
+
+    def _load_chapter_material(ch_num: int) -> str:
+        if _rem() < 11.5:
+            return ""
+        lbl = f"Chapter {ch_num}"
+        hints_map = getattr(rag_service, "_CHAPTER_HINTS", {}) if isinstance(getattr(rag_service, "_CHAPTER_HINTS", None), dict) else {}
+        hint = str(hints_map.get(ch_num) or "").strip()
+        query = f"{lbl} {hint}".strip() if hint else f"{lbl} networking protocols mechanisms"
+
+        docs = []
         try:
-            if hasattr(rag_service, "retrieve_context"):
-                hint = ""
-                if hasattr(rag_service, "_CHAPTER_HINTS"):
-                    hint = str(rag_service._CHAPTER_HINTS.get(ch_num) or "")
-                docs = rag_service.retrieve_context(f"Chapter {ch_num} {hint}".strip(), top_k=3)
-                matched = []
-                for d in docs or []:
+            if hasattr(rag_service, "retrieve_context_by_chapters"):
+                docs = rag_service.retrieve_context_by_chapters(query, [ch_num], top_k=4) or []
+            elif hasattr(rag_service, "retrieve_context"):
+                raw_docs = rag_service.retrieve_context(query, top_k=5) or []
+                for d in raw_docs:
                     if not isinstance(d, dict):
                         continue
                     if hasattr(rag_service, "_doc_matches_chapters"):
                         if rag_service._doc_matches_chapters(d, [ch_num]):
-                            matched.append(d)
+                            docs.append(d)
                     else:
-                        matched.append(d)
-                if matched:
-                    return format_context_blocks(matched[:2])[:1800]
+                        docs.append(d)
         except Exception:
-            pass
+            docs = []
+
+        strict_docs = []
+        for d in docs:
+            if not isinstance(d, dict):
+                continue
+            if hasattr(rag_service, "_doc_matches_chapters"):
+                if rag_service._doc_matches_chapters(d, [ch_num]):
+                    strict_docs.append(d)
+            else:
+                strict_docs.append(d)
+
+        if strict_docs:
+            txt = format_context_blocks(strict_docs[:3]).strip()
+            if txt:
+                return txt[:2200]
+
+        local_txt = _read_local_material(ch_num, max_chars=2200)
+        if local_txt:
+            return f"[{lbl} Course Material]\n{local_txt}"
+
         return ""
 
-    chapter_contexts: dict[str, str] = {}
-    ctx_pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(selected_ch_nums))))
+    chapter_materials: dict[str, str] = {}
+    mat_pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(selected_ch_nums))))
     try:
-        f_ctx = {ctx_pool.submit(_fetch_ch_context, n): n for n in selected_ch_nums}
-        for fut, n in f_ctx.items():
+        f_mats = {mat_pool.submit(_load_chapter_material, n): n for n in selected_ch_nums}
+        for fut, n in f_mats.items():
             try:
-                chapter_contexts[f"Chapter {n}"] = fut.result(timeout=min(4.5, max(0.5, _rem() * 0.3))) or ""
+                chapter_materials[f"Chapter {n}"] = fut.result(timeout=min(4.0, max(0.5, _rem() * 0.25))) or ""
             except Exception:
-                chapter_contexts[f"Chapter {n}"] = ""
+                chapter_materials[f"Chapter {n}"] = ""
     finally:
-        ctx_pool.shutdown(wait=False, cancel_futures=True)
+        mat_pool.shutdown(wait=False, cancel_futures=True)
 
-    # لأي شابتر لم يرجع له مقطع من Pinecone، نضع اسم الشابتر وتلميحه فقط دون تعطيل
-    for n in selected_ch_nums:
-        lbl = f"Chapter {n}"
-        if not chapter_contexts.get(lbl):
-            hint = ""
-            if hasattr(rag_service, "_CHAPTER_HINTS"):
-                hint = str(rag_service._CHAPTER_HINTS.get(n) or "")
-            chapter_contexts[lbl] = f"{lbl} computer networks topics: {hint}"
+    available_chapters = [f"Chapter {n}" for n in selected_ch_nums if (chapter_materials.get(f"Chapter {n}") or "").strip()]
+    if not available_chapters:
+        raise ValueError("No course material retrieved for the requested chapters.")
 
     diff_guidance = {
-        "easy": "Clear foundational concepts and protocol roles strictly within this chapter.",
-        "medium": "Numerical calculations (delays, RTT, BDP, subnetting, throughput) or multi-step protocol reasoning strictly from THIS chapter. Avoid one-line definitions.",
-        "hard": "Challenging multi-step quantitative calculations, protocol state/timing edge cases, and technical trade-offs strictly from THIS chapter. Ensure 100% protocol accuracy (e.g., 3 duplicate ACKs for fast retransmit in TCP Reno).",
+        "easy": "Clear conceptual questions strictly grounded in the provided course material.",
+        "medium": "Calculations, protocol mechanics, or multi-step reasoning strictly grounded in the provided course material.",
+        "hard": "Challenging multi-step quantitative calculations, edge cases, and protocol trade-offs strictly grounded in the provided course material. Never invent facts not supported by the material.",
     }[diff_norm]
 
     type_rule = {
         "mcq": 'Every question MUST be type "mcq" with 4 distinct options ("A) ...", "B) ...", "C) ...", "D) ...").',
-        "solve": 'Every question MUST be type "solve" with "options": [] and concise step-by-step calculation/reasoning in "answer" and "explanation".',
-        "mixed": 'Roughly half "mcq" (4 distinct options) and half "solve" ("options": [], numerical/analytical problem with "options": []).',
+        "solve": 'Every question MUST be type "solve" with "options": [] and clear calculation/steps in "answer" and "explanation".',
+        "mixed": 'Roughly half "mcq" (4 distinct options) and half "solve" ("options": [], calculation/problem-solving with "options": []).',
     }[type_norm]
 
     GROQ_MODELS = ["llama-3.3-70b-versatile", "openai/gpt-oss-20b"]
@@ -446,7 +499,7 @@ def generate_quiz(
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "max_tokens": 2500,
+                "max_tokens": 4500,
                 "temperature": 0.25,
             },
             timeout=timeout_s,
@@ -462,7 +515,7 @@ def generate_quiz(
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "max_tokens": 2500,
+                "max_tokens": 4500,
                 "temperature": 0.25,
             },
             timeout=timeout_s,
@@ -512,9 +565,9 @@ def generate_quiz(
         for kind, api_key, models in ordered:
             for m_name in models:
                 rem = _rem()
-                if rem <= 1.2:
+                if rem <= 1.5:
                     break
-                t_c = max(2.5, min(6.5, rem - 0.5))
+                t_c = max(4.0, min(14.0, rem - 1.0))
                 try:
                     if kind == "groq":
                         out = _call_groq(prompt, api_key, m_name, timeout_s=t_c)
@@ -529,41 +582,21 @@ def generate_quiz(
                     continue
         raise RuntimeError(f"LLM failed: {last_err}")
 
-    def _gen_for_chapter(ch_label: str, n_q: int, start_id: int, slot: int) -> list[dict]:
-        if _rem() <= 1.5 or n_q <= 0:
-            return []
-        mat = (chapter_contexts.get(ch_label) or ch_label)[:1600]
-        prompt = (
-            f"Generate EXACTLY {n_q} strong Computer Networks questions for {ch_label} ONLY, starting at id {start_id}.\n"
-            f"STRICT RULE: Every question MUST be strictly from {ch_label} concepts/calculations below. Do NOT mix other chapters.\n"
-            f"Difficulty: {diff_norm}. {diff_guidance}\n"
-            f"Type rule: {type_rule}\n"
-            f"{lang_rule}\n"
-            f"Material ({ch_label}):\n{mat}\n"
-            "Return ONLY valid JSON:\n"
-            '{"questions": ['
-            f'{{"id": {start_id}, "chapter": "{ch_label}", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "A) ...", "explanation": "..."}},'
-            f'{{"id": {start_id + 1}, "chapter": "{ch_label}", "type": "solve", "question": "...", "options": [], "answer": "...", "explanation": "..."}}'
-            ']}'
-        )
-        raw = _run_llm(prompt, slot=slot)
-        parsed = _parse_quiz_json_safely(raw)
-        items = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
-        out: list[dict] = []
-        if isinstance(items, list):
-            for it in items:
-                if isinstance(it, dict):
-                    cp = dict(it)
-                    cp["chapter"] = ch_label
-                    out.append(cp)
-        return out
-
-    def _norm_q(item: dict, q_num: int, forced_ch: str) -> dict | None:
+    def _norm_q(item: dict, q_num: int, allowed_chs: list[str], fallback_ch: str) -> dict | None:
         if not isinstance(item, dict):
             return None
         q_txt = _sanitize_quiz_text(str(item.get("question") or "").strip())
         if len(q_txt) < 8:
             return None
+
+        raw_ch = _sanitize_quiz_text(str(item.get("chapter") or "").strip())
+        ch_match = re.search(r"(?:chapter|ch|شابتر)?\s*0*([1-6])", raw_ch, flags=re.IGNORECASE)
+        chosen_ch = fallback_ch
+        if ch_match:
+            cand = f"Chapter {int(ch_match.group(1))}"
+            if cand in allowed_chs:
+                chosen_ch = cand
+
         q_tp = str(item.get("type") or ("mcq" if type_norm == "mcq" else "solve")).strip().lower()
         if q_tp not in {"mcq", "solve"}:
             q_tp = "mcq" if type_norm == "mcq" else "solve"
@@ -593,7 +626,7 @@ def generate_quiz(
 
         return {
             "id": q_num,
-            "chapter": forced_ch,
+            "chapter": chosen_ch,
             "type": q_tp,
             "question": q_txt,
             "options": opts[:4] if q_tp == "mcq" else [],
@@ -601,71 +634,104 @@ def generate_quiz(
             "explanation": exp or ans,
         }
 
-    # توزيع متوازن على الشابترات: مثلاً 30 سؤالاً على 6 شباتر = 5 أسئلة لكل شابتر
-    tasks: list[tuple[str, int, int, int]] = []
-    base_n = q_count // len(chapters_list)
-    rem_n = q_count % len(chapters_list)
-    cur_id = 1
-    for idx_ch, ch_lbl in enumerate(chapters_list):
-        n_for_ch = base_n + (1 if idx_ch < rem_n else 0)
-        if n_for_ch <= 0:
-            continue
-        # إذا كان عدد الأسئلة لشابتر واحد أكبر من 6 نقسمه إلى دفعات بحجم 5-6 لسرعة عالية
-        sub_rem = n_for_ch
-        sub_slot = idx_ch
-        while sub_rem > 0:
-            b_size = min(6, sub_rem)
-            tasks.append((ch_lbl, b_size, cur_id, sub_slot))
-            cur_id += b_size
-            sub_rem -= b_size
-            sub_slot += 1
+    batches: list[tuple[list[str], int, int, int]] = []
+    if len(available_chapters) >= 2 and q_count >= 10:
+        mid = len(available_chapters) // 2
+        chs_a = available_chapters[:mid]
+        chs_b = available_chapters[mid:]
+        n_a = q_count // 2
+        n_b = q_count - n_a
+        batches.append((chs_a, n_a, 1, 0))
+        batches.append((chs_b, n_b, n_a + 1, 1))
+    else:
+        batches.append((available_chapters, q_count, 1, 0))
 
-    by_chapter: dict[str, list[dict]] = {c: [] for c in chapters_list}
+    def _run_batch(b_chs: list[str], b_n: int, start_id: int, slot: int) -> list[dict]:
+        if _rem() <= 1.5 or b_n <= 0:
+            return []
+        per_c = b_n // len(b_chs)
+        rem_c = b_n % len(b_chs)
+        plan_lines = []
+        mat_sections = []
+        for idx_c, c_lbl in enumerate(b_chs):
+            cnt_c = per_c + (1 if idx_c < rem_c else 0)
+            if cnt_c > 0:
+                plan_lines.append(f'- {c_lbl}: generate {cnt_c} questions with chapter="{c_lbl}" strictly from {c_lbl} material.')
+            mat_sections.append(f"--- {c_lbl} ---\n{(chapter_materials.get(c_lbl) or '')[:1600]}")
+
+        prompt = (
+            f"Generate EXACTLY {b_n} exam questions starting at id {start_id} STRICTLY from the provided course material below.\n"
+            f"MANDATORY MATERIAL RULE: Base every question, number, formula, and answer ONLY on the text below. Do NOT bring outside topics or unstated details.\n"
+            f"STRICT CHAPTER ISOLATION: Each question's 'chapter' MUST match its exact chapter material and count.\n"
+            + "\n".join(plan_lines)
+            + f"\nDifficulty: {diff_norm}. {diff_guidance}\n"
+            f"Type rule: {type_rule}\n"
+            f"{lang_rule}\n"
+            "=== COURSE MATERIAL ===\n"
+            + "\n\n".join(mat_sections)
+            + "\nReturn ONLY valid JSON:\n"
+            '{"questions": ['
+            f'{{"id": {start_id}, "chapter": "{b_chs[0]}", "type": "mcq", "question": "...", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "answer": "A) ...", "explanation": "..."}},'
+            f'{{"id": {start_id + 1}, "chapter": "{b_chs[0]}", "type": "solve", "question": "...", "options": [], "answer": "...", "explanation": "..."}}'
+            ']}'
+        )
+        raw = _run_llm(prompt, slot=slot)
+        parsed = _parse_quiz_json_safely(raw)
+        items = parsed.get("questions") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+        out: list[dict] = []
+        if isinstance(items, list):
+            for idx_i, it in enumerate(items):
+                if isinstance(it, dict):
+                    fb_c = b_chs[idx_i % len(b_chs)]
+                    nq = _norm_q(it, 0, b_chs, fb_c)
+                    if nq:
+                        out.append(nq)
+        return out
+
+    merged: list[dict] = []
     seen_q: set[str] = set()
 
-    ex = ThreadPoolExecutor(max_workers=min(6, max(1, len(tasks))))
+    pool = ThreadPoolExecutor(max_workers=len(batches))
     try:
-        futs = {ex.submit(_gen_for_chapter, ch_l, bn, sid, sl): (ch_l, bn) for ch_l, bn, sid, sl in tasks}
-        for fut, (ch_l, bn) in futs.items():
-            rem_wait = _rem()
-            if rem_wait <= 0.5:
+        futs = [pool.submit(_run_batch, b_chs, b_n, sid, sl) for b_chs, b_n, sid, sl in batches]
+        for fut in futs:
+            rem_w = _rem()
+            if rem_w <= 0.5:
                 break
             try:
-                raw_list = fut.result(timeout=min(12.0, rem_wait))
+                items = fut.result(timeout=min(18.0, rem_w))
             except Exception:
                 continue
-            for rq in raw_list:
-                if len(by_chapter[ch_l]) >= (base_n + (1 if chapters_list.index(ch_l) < rem_n else 0)) and mode_norm == "all":
+            for q in items:
+                if len(merged) >= q_count:
                     break
-                nq = _norm_q(rq, 0, ch_l)
-                if not nq:
-                    continue
-                qk = " ".join(nq["question"].lower().split())
+                qk = " ".join(q["question"].lower().split())
                 if qk in seen_q:
                     continue
                 seen_q.add(qk)
-                by_chapter[ch_l].append(nq)
+                merged.append(q)
     finally:
-        ex.shutdown(wait=False, cancel_futures=True)
+        pool.shutdown(wait=False, cancel_futures=True)
 
-    final_qs: list[dict] = []
-    for ch_l in chapters_list:
-        final_qs.extend(by_chapter[ch_l])
-
-    final_qs = final_qs[:q_count]
-    for i, item in enumerate(final_qs, 1):
+    for i, item in enumerate(merged, 1):
         item["id"] = i
 
-    if not final_qs:
-        raise RuntimeError("Failed to generate quiz questions within time budget.")
+    if not merged:
+        raise RuntimeError("Failed to generate quiz questions from course material within time budget.")
+
+    used_ch_nums = sorted({
+        int(re.search(r"(\d+)", str(q.get("chapter") or "")).group(1))
+        for q in merged
+        if re.search(r"(\d+)", str(q.get("chapter") or ""))
+    }) or selected_ch_nums
 
     return {
-        "count": len(final_qs),
+        "count": len(merged),
         "difficulty": diff_norm,
         "question_type": type_norm,
         "chapters_mode": mode_norm,
-        "chapters": selected_ch_nums,
-        "questions": final_qs,
+        "chapters": used_ch_nums,
+        "questions": merged,
     }
 
 
