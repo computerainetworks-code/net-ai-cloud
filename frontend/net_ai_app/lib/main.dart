@@ -1098,6 +1098,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   static const String _myVideosPrefKey = 'net_ai_my_generated_videos_v1';
   List<Map<String, String>> _myGeneratedVideos = [];
   String? _selectedMyVideoKey;
+  bool _myVideoFullscreen = false;
   bool _showQuizView = false;
   bool _showVideosView = false;
   Map<int, List<Map<String, String>>> _chapterVideos = <int, List<Map<String, String>>>{};
@@ -2412,15 +2413,15 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   }
 
   Future<void> _deleteMyGeneratedVideo(String id) async {
-    Map<String, String>? removed;
+    Map<String, String>? target;
     for (final v in _myGeneratedVideos) {
       if ((v['id'] ?? v['topic']) == id) {
-        removed = v;
+        target = v;
         break;
       }
     }
-    if (removed != null) {
-      final lp = (removed['local_path'] ?? '').trim();
+    if (target != null) {
+      final lp = (target['local_path'] ?? '').trim();
       if (lp.isNotEmpty) {
         try {
           final f = File(lp);
@@ -2428,21 +2429,51 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         } catch (_) {}
       }
     }
+    final deletingSelected = _selectedMyVideoKey == id;
+    if (deletingSelected) {
+      try {
+        await _mkPlayer?.stop();
+      } catch (_) {}
+    }
     setState(() {
       _myGeneratedVideos.removeWhere((v) => (v['id'] ?? v['topic']) == id);
-      if (_selectedMyVideoKey == id) {
-        _selectedMyVideoKey = _myGeneratedVideos.isNotEmpty
-            ? (_myGeneratedVideos.first['id'] ?? _myGeneratedVideos.first['topic'])
-            : null;
+      if (deletingSelected) {
+        _selectedMyVideoKey = null;
+        _myVideoFullscreen = false;
+        _mkVideoController = null;
       }
     });
     await _saveMyGeneratedVideos();
   }
-
   Widget _buildMyVideosPageBody() {
     final isDark = widget.isDark;
+    final hasPlayer = _mkVideoController != null && _selectedMyVideoKey != null;
+
+    if (hasPlayer && _myVideoFullscreen) {
+      return Container(
+        color: Colors.black,
+        padding: const EdgeInsets.all(16),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
+            ),
+            Positioned(
+              top: 10,
+              right: 10,
+              child: FilledButton.icon(
+                onPressed: () => setState(() => _myVideoFullscreen = false),
+                icon: const Icon(Icons.fullscreen_exit, size: 18),
+                label: Text(_t('تصغير', 'Exit Fullscreen')),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Padding(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2460,7 +2491,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           if (_myGeneratedVideos.isEmpty)
             Expanded(
               child: Center(
@@ -2476,65 +2507,136 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             )
           else
             Expanded(
-              child: ListView.separated(
+              flex: hasPlayer ? 2 : 5,
+              child: GridView.builder(
                 itemCount: _myGeneratedVideos.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 5,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: 1.05,
+                ),
                 itemBuilder: (context, idx) {
                   final item = _myGeneratedVideos[idx];
                   final id = item['id'] ?? item['topic'] ?? '$idx';
                   final topic = item['topic'] ?? 'Video';
+                  final dateStr = (item['created_at'] ?? '').split('T').first;
                   final selected = _selectedMyVideoKey == id;
-                  return Card(
-                    color: selected
-                        ? (isDark ? const Color(0xFF1E2D26) : const Color(0xFFECFDF5))
-                        : (isDark ? const Color(0xFF1A1F29) : Colors.white),
-                    child: ListTile(
-                      leading: const Icon(Icons.play_circle_fill, color: Color(0xFF16A34A), size: 30),
-                      title: Text(topic, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text(
-                        (item['created_at'] ?? '').split('T').first,
-                        style: const TextStyle(fontSize: 12),
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      setState(() {
+                        _selectedMyVideoKey = id;
+                        _myVideoFullscreen = false;
+                      });
+                      _playGeneratedVideo(item);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: selected
+                            ? (isDark ? const Color(0xFF1E2D26) : const Color(0xFFECFDF5))
+                            : (isDark ? const Color(0xFF1A1F29) : Colors.white),
+                        border: Border.all(
+                          color: selected
+                              ? const Color(0xFF16A34A)
+                              : (isDark ? Colors.white12 : Colors.black12),
+                          width: selected ? 1.8 : 1,
+                        ),
                       ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          IconButton(
-                            tooltip: _t('تشغيل', 'Play'),
-                            icon: const Icon(Icons.play_arrow),
-                            onPressed: () {
-                              setState(() => _selectedMyVideoKey = id);
-                              _playGeneratedVideo(item);
-                            },
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF16A34A).withOpacity(0.15),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(Icons.smart_display_rounded, color: Color(0xFF16A34A), size: 26),
                           ),
-                          IconButton(
-                            tooltip: _t('حذف', 'Delete'),
-                            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                            onPressed: () => _deleteMyGeneratedVideo(id),
+                          Column(
+                            children: [
+                              Text(
+                                topic,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                              ),
+                              if (dateStr.isNotEmpty) ...[
+                                const SizedBox(height: 3),
+                                Text(
+                                  dateStr,
+                                  style: TextStyle(fontSize: 11, color: isDark ? Colors.white54 : Colors.black54),
+                                ),
+                              ],
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: _t('تشغيل', 'Play'),
+                                icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                                onPressed: () {
+                                  setState(() {
+                                    _selectedMyVideoKey = id;
+                                    _myVideoFullscreen = false;
+                                  });
+                                  _playGeneratedVideo(item);
+                                },
+                              ),
+                              const SizedBox(width: 6),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: _t('حذف', 'Delete'),
+                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                                onPressed: () => _deleteMyGeneratedVideo(id),
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                      onTap: () {
-                        setState(() => _selectedMyVideoKey = id);
-                        _playGeneratedVideo(item);
-                      },
                     ),
                   );
                 },
               ),
             ),
-          if (_mkVideoController != null) ...[
-            const SizedBox(height: 14),
-            SizedBox(
-              height: 300,
-              width: double.infinity,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.black,
-                    border: Border.all(color: Colors.white24),
+          if (hasPlayer) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: SizedBox(
+                height: 220,
+                width: 390,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black,
+                            border: Border.all(color: Colors.white24),
+                          ),
+                          child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
+                        ),
+                      ),
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: IconButton.filledTonal(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: _t('تكبير', 'Fullscreen'),
+                          icon: const Icon(Icons.fullscreen, size: 18),
+                          onPressed: () => setState(() => _myVideoFullscreen = true),
+                        ),
+                      ),
+                    ],
                   ),
-                  child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
                 ),
               ),
             ),
@@ -2543,7 +2645,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       ),
     );
   }
-
   Widget _buildVideosPageBody() {
     final isDark = widget.isDark;
     final videos = _allCourseVideos;
