@@ -586,7 +586,7 @@ def generate_quiz(
             raise ValueError("Empty Gemini response")
         return txt
 
-    def _run_key_chain(prompt: str, preferred_idx: int, max_single: float = 9.5) -> str:
+    def _run_key_chain(prompt: str, preferred_idx: int, max_single: float = 16.0) -> str:
         n_s = len(key_slots)
         ordered = [key_slots[preferred_idx % n_s]] + [
             key_slots[i] for i in range(n_s) if i != (preferred_idx % n_s)
@@ -596,7 +596,7 @@ def generate_quiz(
             rem = _rem()
             if rem <= 1.5:
                 break
-            t_c = min(max_single, max(3.5, rem - 0.8)) if idx_try == 0 else min(6.5, max(3.0, rem - 0.8))
+            t_c = min(max_single, max(5.0, rem - 1.0)) if idx_try == 0 else min(11.0, max(4.0, rem - 1.0))
             try:
                 out = _call_provider(prompt, kind, api_key, m_name, t_c)
                 if out and out.strip():
@@ -779,12 +779,12 @@ def generate_quiz(
 
     if len(worker_tasks) == 1:
         w_chs, w_n, sid, k_idx = worker_tasks[0]
-        _collect(_run_batch(w_chs, w_n, sid, k_idx, max_single=10.0))
+        _collect(_run_batch(w_chs, w_n, sid, k_idx, max_single=18.0 if q_count >= 20 else 15.0))
     else:
         pool = ThreadPoolExecutor(max_workers=len(worker_tasks))
         try:
-            futs = [pool.submit(_run_batch, w_chs, w_n, sid, k_idx, 10.0) for w_chs, w_n, sid, k_idx in worker_tasks]
-            wait_cap = max(6.0, _rem() - 5.0)
+            futs = [pool.submit(_run_batch, w_chs, w_n, sid, k_idx, 18.0 if q_count >= 20 else 15.0) for w_chs, w_n, sid, k_idx in worker_tasks]
+            wait_cap = max(12.0, _rem() - 4.0)
             try:
                 for fut in as_completed(futs, timeout=wait_cap):
                     try:
