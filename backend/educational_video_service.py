@@ -86,7 +86,44 @@ def _retrieve_slide_context(topic: str, top_k: int = 5) -> str:
         return ""
 
 
+INVALID_TOPIC_TOKEN = "[[INVALID_TOPIC]]"
+
+
+class InvalidTopicError(ValueError):
+    pass
+
+
+def _is_valid_video_topic_with_gemini(topic: str, context: str = "") -> bool:
+    cleaned = (topic or "").strip()
+    if len(cleaned) < 2:
+        return False
+    gemini_key = _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY")
+    model_name = _env("GEMINI_MODEL") or "gemini-2.5-flash"
+    if not gemini_key or genai is None:
+        return True
+    check_prompt = (
+        "You are a strict input validator for a Computer Networks (NES 312) educational video generator.\n"
+        "Decide whether the user's input is a meaningful topic, concept, or question suitable for a networking study video.\n"
+        "If the input is gibberish, random keyboard mashing, meaningless noise, or completely useless/empty for a study video, "
+        f"reply with ONLY the exact token: {INVALID_TOPIC_TOKEN}\n"
+        "Otherwise, reply with ONLY: VALID\n\n"
+        f"User input: {cleaned}"
+    )
+    try:
+        client = genai.Client(api_key=gemini_key)
+        cfg = genai_types.GenerateContentConfig(temperature=0.0) if genai_types else None
+        resp = client.models.generate_content(model=model_name, contents=check_prompt, config=cfg)
+        out = (resp.text or "").strip()
+        if INVALID_TOPIC_TOKEN in out:
+            return False
+        return True
+    except Exception:
+        return True
+
+
 def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[str, Any]]:
+    if not _is_valid_video_topic_with_gemini(topic, context):
+        raise InvalidTopicError(INVALID_TOPIC_TOKEN)
     lang_norm = "ar" if (lang or "").lower().startswith("ar") else "en"
     gemini_key = _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY")
     model_name = _env("GEMINI_MODEL") or "gemini-2.5-flash"

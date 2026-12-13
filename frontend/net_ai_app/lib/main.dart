@@ -2217,7 +2217,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     final topic = await showDialog<String>(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
           title: Text(
             _t('توليد فيديو تعليمي', 'Generate Educational Video'),
             style: const TextStyle(fontWeight: FontWeight.bold),
@@ -2238,11 +2240,16 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                 controller: ctrl,
                 autofocus: true,
                 textDirection: widget.isArabic ? TextDirection.rtl : TextDirection.ltr,
+                onChanged: (_) => setDialogState(() {}),
                 decoration: InputDecoration(
                   hintText: _t('مثال: الفرق بين TCP و UDP', 'e.g., Difference between TCP and UDP'),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                onSubmitted: (val) => Navigator.of(ctx).pop(val.trim()),
+                onSubmitted: (val) {
+                  if (val.trim().isNotEmpty) {
+                    Navigator.of(ctx).pop(val.trim());
+                  }
+                },
               ),
             ],
           ),
@@ -2252,15 +2259,21 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               child: Text(_t('إلغاء', 'Cancel')),
             ),
             FilledButton.icon(
-              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              onPressed: ctrl.text.trim().isEmpty
+                  ? null
+                  : () => Navigator.of(ctx).pop(ctrl.text.trim()),
               icon: const Icon(Icons.movie_creation_outlined, size: 18),
               label: Text(_t('توليد', 'Generate')),
             ),
           ],
         );
+          },
+        );
       },
     );
-    ctrl.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ctrl.dispose();
+    });
     if (topic == null || topic.trim().isEmpty || !mounted) return;
     final cleanTopic = topic.trim();
 

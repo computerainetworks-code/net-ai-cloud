@@ -406,8 +406,15 @@ async def generate_video_endpoint(req: GenerateVideoRequest):
     if not topic:
         raise HTTPException(status_code=400, detail="Topic is required.")
     try:
-        from educational_video_service import generate_topic_video
+        from educational_video_service import InvalidTopicError, generate_topic_video
         result = await generate_topic_video(topic=topic, lang=req.lang or "ar")
         return result
+    except InvalidTopicError:
+        msg = (
+            "أدخلت موضوعاً غير واضح أو غير مناسب. يرجى إدخال موضوع أو سؤال محدد في مادة الشبكات لتوليد الفيديو."
+            if (req.lang or "ar").lower().startswith("ar")
+            else "Invalid or unclear input. Please enter a specific networking topic or question to generate a video."
+        )
+        raise HTTPException(status_code=400, detail=msg)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Video generation failed: {e}")
