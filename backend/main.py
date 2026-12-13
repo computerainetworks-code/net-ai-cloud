@@ -6,6 +6,7 @@ from typing import Optional
 import anyio
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from router_agent import answer_question, generate_quiz
@@ -162,7 +163,7 @@ class TranscribeRequest(BaseModel):
 
 
 def _transcribe_audio_with_gemini(audio_b64: str, mime_type: str = "audio/wav", lang: str = "ar") -> str:
-    raw = audio_b64.split(",", 1)[-1].strip()
+    raw = (audio_b64 or "").split(",", 1)[-1].strip()
     if not raw:
         return ""
     audio_bytes = base64.b64decode(raw)
@@ -178,30 +179,79 @@ def _transcribe_audio_with_gemini(audio_b64: str, mime_type: str = "audio/wav", 
                 api_key = v.strip()
                 break
     if not api_key:
-        raise RuntimeError("Missing Google_API_KEY in environment.")
+        for ef in (Path(__file__).resolve().parent / ".env", Path(__file__).resolve().parent.parent / ".env"):
+            if ef.exists():
+                try:
+                    for rl in ef.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        s = rl.strip()
+                        if s and not s.startswith("#") and "=" in s:
+                            ek, ev = s.split("=", 1)
+                            if ek.strip().lower() in ("google_api_key", "gemini_api_key") and ev.strip():
+                                api_key = ev.strip().strip('"').strip("'")
+                                break
+                except Exception:
+                    pass
+            if api_key:
+                break
+    if not api_key:
+        return ""
 
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=api_key)
     prompt = (
         "فرّغ الكلام المنطوق في هذا المقطع الصوتي بدقة إلى نص مكتوب دون شرح أو إضافات. "
         "حافظ على الأرقام والرموز والمصطلحات التقنية لمادة شبكات الحاسوب (مثل TCP، UDP، IP، Subnet Mask، RTT، throughput، bandwidth)."
     )
-    for model_name in ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
+    eff_mime = mime_type or "audio/wav"
+    models = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.5-flash-lite")
+
+    try:
+        from google import genai
+        from google.genai import types
+        client = genai.Client(api_key=api_key)
+        for model_name in models:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=[
+                        types.Part.from_bytes(data=audio_bytes, mime_type=eff_mime),
+                        prompt,
+                    ],
+                )
+                txt = (getattr(resp, "text", None) or "").strip()
+                if txt:
+                    return txt
+            except Exception as e:
+                print(f"[STT ERR via {model_name}]: {e}")
+                continue
+    except Exception:
+        pass
+
+    import requests as _req
+    for model_name in models:
         try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=[
-                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/wav"),
-                    prompt,
-                ],
+            r = _req.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
+                params={"key": api_key},
+                headers={"Content-Type": "application/json"},
+                json={
+                    "contents": [{
+                        "parts": [
+                            {"inline_data": {"mime_type": eff_mime, "data": raw}},
+                            {"text": prompt},
+                        ]
+                    }]
+                },
+                timeout=30,
             )
-            txt = (resp.text or "").strip()
-            if txt:
-                return txt
+            if r.status_code < 400:
+                data = r.json() or {}
+                cands = data.get("candidates") or []
+                if cands:
+                    parts = (((cands[0] or {}).get("content") or {}).get("parts")) or []
+                    txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+                    if txt:
+                        return txt
         except Exception as e:
-            print(f"[STT ERR via {model_name}]: {e}")
+            print(f"[STT REST ERR via {model_name}]: {e}")
             continue
     return ""
 
@@ -338,3 +388,26 @@ async def post_quiz_real(payload: _QuizInput):
             status_code=500,
             content={"detail": f"Quiz generation error: {e}"},
         )
+
+
+class GenerateVideoRequest(BaseModel):
+    topic: str = Field(..., min_length=1, max_length=240)
+    lang: Optional[str] = "ar"
+
+
+_gen_vid_dir = Path(__file__).resolve().parent / "generated_videos"
+_gen_vid_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/generated_videos", StaticFiles(directory=str(_gen_vid_dir)), name="generated_videos")
+
+
+@app.post("/generate-video")
+async def generate_video_endpoint(req: GenerateVideoRequest):
+    topic = (req.topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400, detail="Topic is required.")
+    try:
+        from educational_video_service import generate_topic_video
+        result = await generate_topic_video(topic=topic, lang=req.lang or "ar")
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Video generation failed: {e}")

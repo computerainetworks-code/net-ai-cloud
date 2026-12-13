@@ -1093,6 +1093,11 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   final List<int> _recordedPcmBytes = [];
 
   // حالة صفحة الكويزات والفيديوهات
+  bool _showMyVideosView = false;
+  bool _isGeneratingVideo = false;
+  static const String _myVideosPrefKey = 'net_ai_my_generated_videos_v1';
+  List<Map<String, String>> _myGeneratedVideos = [];
+  String? _selectedMyVideoKey;
   bool _showQuizView = false;
   bool _showVideosView = false;
   Map<int, List<Map<String, String>>> _chapterVideos = <int, List<Map<String, String>>>{};
@@ -1152,6 +1157,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     _initSessions();
     _checkHealth();
     _loadChapterVideos();
+    _loadMyGeneratedVideos();
   }
 
   @override
@@ -1222,7 +1228,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     if (recorder != null) {
       try {
         final args = recorder == 'arecord'
-            ? ['-q', '-f', 'bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]', '-r', '16000', '-c', '1', '-t', 'raw']
+            ? ['-q', '-f', 'S16_LE', '-r', '16000', '-c', '1', '-t', 'raw']
             : ['--raw', '--format=s16le', '--rate=16000', '--channels=1'];
         final proc = await Process.start(recorder, args);
         _recProcess = proc;
@@ -1311,12 +1317,14 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     List<ChatSession> loaded = [];
     if (raw != null && raw.trim().isNotEmpty) {
       try {
-        final decoded = jsonDecode(raw) as List;
-        loaded = decoded
-            .whereType()
-            .map((e) => ChatSession.fromJson(Map<String, dynamic>.from(e)))
-            .where((s) => s.messages.isNotEmpty)
-            .toList();
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          loaded = decoded
+              .whereType()
+              .map((e) => ChatSession.fromJson(Map<String, dynamic>.from(e)))
+              .where((s) => s.messages.isNotEmpty)
+              .toList();
+        }
       } catch (_) {}
     }
 
@@ -1570,9 +1578,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
 
     try {
-      final sessionHistory = [];
+      final sessionHistory = <Map<String, String>>[];
       try {
-        final msgs = _currentSession.messages;
+        final msgs = session.messages;
         for (final m in msgs) {
           final content = m.text.trim();
           if (content.isNotEmpty) {
@@ -1587,8 +1595,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             sessionHistory.last['content'] == text) {
           sessionHistory.removeLast();
         }
-        if (sessionHistory.length > 24) {
-          sessionHistory.removeRange(0, sessionHistory.length - 24);
+        const int maxContextMessages = 14;
+        if (sessionHistory.length > maxContextMessages) {
+          sessionHistory.removeRange(0, sessionHistory.length - maxContextMessages);
         }
       } catch (_) {}
 
@@ -1626,6 +1635,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           );
           _isSending = false;
         });
+        await _saveSessions();
       } else {
         setState(() {
           session.messages.add(
@@ -1640,6 +1650,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           );
           _isSending = false;
         });
+        await _saveSessions();
       }
     } catch (e) {
       if (mounted) {
@@ -1653,6 +1664,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           );
           _isSending = false;
         });
+        await _saveSessions();
       }
     }
   }
@@ -1660,32 +1672,135 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   List<Map<String, String>> _allCourseVideos = [];
   String? _selectedVideoKey;
   String? _videoStatusMessage;
+  Map<String, double> _videoWatchPercent = <String, double>{};
+  Set<String> _videoWatchedIds = <String>{};
+
+  String _normalizeNetworkVideoTitle(String rawTitle, int fallbackIndex) {
+    final cleaned = rawTitle.trim();
+    final match = RegExp(r'network\s*vid(?:eo|oe)?\s*(\d+)', caseSensitive: false)
+        .firstMatch(cleaned);
+    if (match != null) {
+      return 'Network Video ${match.group(1)}';
+    }
+    return cleaned.isNotEmpty ? cleaned : 'Network Video $fallbackIndex';
+  }
+
+  String _videoEntryId(Map<String, String> item, int index) {
+    final title = (item['title'] ?? '').trim();
+    return title.isNotEmpty ? title : 'video_$index';
+  }
+
+  Future<void> _loadVideoWatchProgress() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final pctList = prefs.getStringList('network_video_pct_v1') ?? const <String>[];
+      final watchedList = prefs.getStringList('network_video_watched_v1') ?? const <String>[];
+      final pctMap = <String, double>{};
+      for (final entry in pctList) {
+        final sep = entry.lastIndexOf('::');
+        if (sep > 0) {
+          final id = entry.substring(0, sep);
+          final val = double.tryParse(entry.substring(sep + 2));
+          if (val != null) {
+            pctMap[id] = val.clamp(0.0, 100.0);
+          }
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _videoWatchPercent = pctMap;
+        _videoWatchedIds = watchedList.toSet();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveVideoWatchProgress() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final pctList = _videoWatchPercent.entries
+          .map((e) => '${e.key}::${e.value.toStringAsFixed(1)}')
+          .toList();
+      await prefs.setStringList('network_video_pct_v1', pctList);
+      await prefs.setStringList('network_video_watched_v1', _videoWatchedIds.toList());
+    } catch (_) {}
+  }
+
+  Future<void> _updateVideoProgress(String videoId, double percent, {bool persist = false}) async {
+    final clamped = percent.clamp(0.0, 100.0);
+    final prev = _videoWatchPercent[videoId] ?? 0.0;
+    final nextPct = clamped > prev ? clamped : prev;
+    final markWatched = nextPct >= 1.0 || _videoWatchedIds.contains(videoId);
+    if (!mounted) return;
+    setState(() {
+      _videoWatchPercent[videoId] = nextPct;
+      if (markWatched) {
+        _videoWatchedIds.add(videoId);
+      }
+    });
+    if (persist) {
+      await _saveVideoWatchProgress();
+    }
+  }
+
+  Future<void> _toggleVideoWatchedManual(String videoId) async {
+    final isCurrentlyWatched = _videoWatchedIds.contains(videoId);
+    setState(() {
+      if (isCurrentlyWatched) {
+        _videoWatchedIds.remove(videoId);
+      } else {
+        _videoWatchedIds.add(videoId);
+        if ((_videoWatchPercent[videoId] ?? 0.0) < 100.0) {
+          _videoWatchPercent[videoId] = 100.0;
+        }
+      }
+    });
+    await _saveVideoWatchProgress();
+  }
 
   Future<void> _loadChapterVideos() async {
+    await _loadVideoWatchProgress();
     try {
-      final raw = await rootBundle.loadString('assets/videos_nes312.txt');
+      final raw = await rootBundle.loadString('assets/network_videos.txt');
       final parsed = <Map<String, String>>[];
+      int idx = 0;
       for (final rawLine in raw.split('\n')) {
         final line = rawLine.trim();
         if (line.isEmpty || line.startsWith('#')) continue;
-        final parts = line.split('|').map((e) => e.trim()).toList();
-        if (parts.length < 4) continue;
-        final chStr = RegExp(r'\d+').firstMatch(parts[0])?.group(0) ?? parts[0];
+        String titlePart = '';
+        String urlPart = '';
+        if (line.contains('|')) {
+          final parts = line.split('|');
+          titlePart = parts.first.trim();
+          urlPart = parts.sublist(1).join('|').trim();
+        } else if (line.contains('->')) {
+          final parts = line.split('->');
+          titlePart = parts.first.trim();
+          urlPart = parts.sublist(1).join('->').trim();
+        } else {
+          final urlMatch = RegExp(r'https?://\S+').firstMatch(line);
+          if (urlMatch != null) {
+            urlPart = urlMatch.group(0)!.trim();
+            titlePart = line.replaceAll(urlPart, '').trim();
+          }
+        }
+        if (titlePart.isEmpty && urlPart.isEmpty) continue;
+        idx += 1;
+        final title = _normalizeNetworkVideoTitle(titlePart, idx);
         parsed.add({
-          'chapter': chStr,
-          'title_ar': parts[1],
-          'title_en': parts[2],
-          'url': parts[3],
+          'chapter': '1',
+          'title': title,
+          'title_ar': title,
+          'title_en': title,
+          'url': urlPart,
         });
       }
       if (!mounted) return;
       setState(() {
         _allCourseVideos = parsed;
-        final chVideos = _videosForChapter(_selectedVideoChapter);
-        _selectedVideoKey = chVideos.isNotEmpty ? _videoItemKey(chVideos.first, 0) : null;
+        _selectedVideoKey = parsed.isNotEmpty ? _videoEntryId(parsed.first, 0) : null;
       });
     } catch (e) {
-      debugPrint('Failed to load assets/videos_nes312.txt: $e');
+      debugPrint('Failed to load assets/network_videos.txt: $e');
       if (!mounted) return;
       setState(() {
         _videoStatusMessage = _t(
@@ -1697,13 +1812,11 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   }
 
   List<Map<String, String>> _videosForChapter(int chapter) {
-    return _allCourseVideos
-        .where((v) => int.tryParse(v['chapter'] ?? '') == chapter)
-        .toList();
+    return _allCourseVideos;
   }
 
   String _videoItemKey(Map<String, String> v, int index) {
-    return '${v['chapter']}_${index}_${v['url']}';
+    return _videoEntryId(v, index);
   }
 
   String _partLabel(int index, int chapter) {
@@ -1787,6 +1900,15 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   }
 
   Future<void> _stopCurrentVideoPlayback() async {
+    final activeId = _selectedVideoKey;
+    if (activeId != null && _mkPlayer != null) {
+      final posMs = _mkPlayer!.state.position.inMilliseconds;
+      final durMs = _mkPlayer!.state.duration.inMilliseconds;
+      if (durMs > 0 && posMs > 0) {
+        await _updateVideoProgress(activeId, (posMs / durMs) * 100.0, persist: true);
+      }
+    }
+
     final vlc = _vlcController;
     _vlcController = null;
     if (vlc != null) {
@@ -1849,35 +1971,60 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     return null;
   }
 
+  Future<String?> _lookupUrlFromNetworkVideosAsset(String targetTitle) async {
+    try {
+      final raw = await rootBundle.loadString('assets/network_videos.txt');
+      for (final rawLine in raw.split('\n')) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith('#')) continue;
+        if (line.contains('|')) {
+          final parts = line.split('|');
+          final candidateTitle = parts.first.trim();
+          final candidateUrl = parts.sublist(1).join('|').trim();
+          if (candidateTitle.toLowerCase() == targetTitle.toLowerCase() &&
+              candidateUrl.isNotEmpty) {
+            return candidateUrl;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<void> _playSelectedVideo() async {
     if (_isPreparingVideo) return;
 
-    final chVideos = _videosForChapter(_selectedVideoChapter);
-    if (chVideos.isEmpty) {
+    if (_allCourseVideos.isEmpty) {
+      await _loadChapterVideos();
+    }
+    if (_allCourseVideos.isEmpty) {
       setState(() {
         _videoStatusMessage = _t(
-          'لا توجد محاضرات متاحة لهذا الشابتر.',
-          'No lectures available for this chapter.',
+          'لا توجد فيديوهات في ملف assets/network_videos.txt.',
+          'No videos found in assets/network_videos.txt.',
         );
       });
       return;
     }
 
-    Map<String, String> chosen = chVideos.first;
-    for (int i = 0; i < chVideos.length; i++) {
-      if (_videoItemKey(chVideos[i], i) == _selectedVideoKey) {
-        chosen = chVideos[i];
+    Map<String, String> chosen = _allCourseVideos.first;
+    for (int i = 0; i < _allCourseVideos.length; i++) {
+      if (_videoEntryId(_allCourseVideos[i], i) == _selectedVideoKey) {
+        chosen = _allCourseVideos[i];
         break;
       }
     }
 
-    final url = (chosen['url'] ?? '').trim();
-    final title = _t(chosen['title_ar'] ?? '', chosen['title_en'] ?? '');
+    final title = (chosen['title'] ?? '').trim().isNotEmpty
+        ? (chosen['title'] ?? '').trim()
+        : _t(chosen['title_ar'] ?? '', chosen['title_en'] ?? '');
+    final assetUrl = await _lookupUrlFromNetworkVideosAsset(title);
+    final url = (assetUrl ?? chosen['url'] ?? '').trim();
     if (url.isEmpty) {
       setState(() {
         _videoStatusMessage = _t(
-          'رابط المحاضرة غير متوفر.',
-          'Lecture URL is empty.',
+          'تعذر إيجاد رابط الفيديو ($title) في ملف النص.',
+          'Could not find URL for $title in text file.',
         );
       });
       return;
@@ -1889,8 +2036,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     setState(() {
       _isPreparingVideo = true;
       _videoStatusMessage = _t(
-        'جاري تجهيز البث بدقة 720p داخل التطبيق...',
-        'Preparing 720p playback inside app...',
+        'جاري تجهيز $title (صوت وصورة)...',
+        'Preparing $title (audio + video)...',
       );
     });
 
@@ -1899,6 +2046,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       if (mediaTarget.isEmpty) {
         final ytdlpBin = await _resolveYtDlpExecutable();
         if (ytdlpBin != null) {
+          // Request a muxed audio+video stream first so audio never drops
           final res = await Process.run(
             ytdlpBin,
             [
@@ -1906,8 +2054,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               '--no-warnings',
               '--socket-timeout',
               '8',
-              '-S', 'res:720,tbr',
-            '-f', 'bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]',
+              '-f',
+              'best[height<=720][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best[height<=720]/best',
               '-g',
               url,
             ],
@@ -1922,8 +2070,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                 .toList();
             if (lines.isNotEmpty) {
               mediaTarget = lines.first;
-              final audioPart = lines.length > 1 ? lines[1] : '';
-              _streamUrlCache[url] = audioPart.isNotEmpty ? '$mediaTarget\n$audioPart' : mediaTarget;
+              _streamUrlCache[url] = mediaTarget;
             }
           }
         }
@@ -1947,7 +2094,16 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         await np.setProperty('cscale', 'ewa_lanczossharp');
         await np.setProperty('dscale', 'mitchell');
         await np.setProperty('correct-downscaling', 'yes');
+        await np.setProperty('mute', 'no');
+        await np.setProperty('volume', '100');
+        await np.setProperty('ytdl', 'yes');
+        await np.setProperty(
+          'ytdl-format',
+          'best[height<=720][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best[height<=720]/best',
+        );
       } catch (_) {}
+
+      final videoId = title;
       player.stream.error.listen((err) {
         if (!mounted || _mkPlayer != player) return;
         setState(() {
@@ -1957,52 +2113,28 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           );
         });
       });
-      player.stream.videoParams.listen((params) {
+
+      player.stream.position.listen((pos) {
         if (!mounted || _mkPlayer != player) return;
-        if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
-          debugPrint('ACTUAL_VIDEO_RES: ${params.w}x${params.h}');
-          setState(() {
-            _videoStatusMessage = _t(
-              'يعرض الآن داخل التطبيق (${params.w}x${params.h}): $title',
-              'Playing inside app (${params.w}x${params.h}): $title',
+        final durMs = player.state.duration.inMilliseconds;
+        if (durMs > 0) {
+          final pct = (pos.inMilliseconds / durMs) * 100.0;
+          final prevPct = _videoWatchPercent[videoId] ?? 0.0;
+          if (pct - prevPct >= 1.0 || (prevPct < 1.0 && pct >= 1.0) || pct >= 95.0) {
+            _updateVideoProgress(
+              videoId,
+              pct,
+              persist: (prevPct < 1.0 && pct >= 1.0) || pct >= 95.0,
             );
-          });
+          }
         }
       });
-      String audioTarget = '';
-      if (mediaTarget.contains('\n')) {
-        final parts = mediaTarget.split('\n');
-        mediaTarget = parts.first.trim();
-        if (parts.length > 1) audioTarget = parts[1].trim();
-      }
-      try {
-        final np = player.platform as dynamic;
-        await np.setProperty('ytdl', 'yes');
-        await np.setProperty('ytdl-format', 'bestvideo[height<=720]+bestaudio/best[height<=720]');
-        await np.setProperty('ytdl-raw-options', 'S:res:720,tbr');
-      } catch (_) {}
 
       await player.open(Media(mediaTarget), play: true);
       try {
         await player.setVolume(100);
         await player.setAudioTrack(AudioTrack.auto());
       } catch (_) {}
-            debugPrint('MEDIA_TARGET_LEN: ${mediaTarget.length} | AUDIO_TARGET_EMPTY: ${audioTarget.isEmpty}');
-      if (audioTarget.isNotEmpty) {
-        Future.delayed(const Duration(milliseconds: 600), () async {
-          if (!mounted) return;
-          try {
-            await player.setAudioTrack(AudioTrack.uri(audioTarget));
-            await player.setVolume(100);
-            final nativePlayer = player.platform as dynamic;
-            await nativePlayer.setProperty('mute', 'no');
-            await nativePlayer.setProperty('volume', '100');
-            debugPrint('APPLIED_AUDIO_TRACK_URI');
-          } catch (e) {
-            debugPrint('AUDIO_TRACK_ERR: $e');
-          }
-        });
-      }
 
       if (!mounted) {
         await player.dispose();
@@ -2021,34 +2153,408 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         );
       });
     } catch (e) {
-      debugPrint('In-app video playback error: $e');
       if (!mounted) return;
       setState(() {
-        _mkPlayer = null;
-        _mkVideoController = null;
         _isPreparingVideo = false;
         _videoStatusMessage = _t(
-          'تعذر تشغيل المحاضرة داخل التطبيق: $e',
-          'Could not play lecture inside app: $e',
+          'تعذر تشغيل الفيديو: $e',
+          'Could not play video: $e',
         );
       });
     }
   }
 
+  Future<void> _loadMyGeneratedVideos() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_myVideosPrefKey);
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      final list = <Map<String, String>>[];
+      for (final item in decoded) {
+        if (item is Map) {
+          final map = <String, String>{};
+          item.forEach((k, v) {
+            if (k != null && v != null) map[k.toString()] = v.toString();
+          });
+          if ((map['topic'] ?? '').isNotEmpty && (map['url'] ?? '').isNotEmpty) {
+            list.add(map);
+          }
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _myGeneratedVideos = list;
+        if (_selectedMyVideoKey == null && list.isNotEmpty) {
+          _selectedMyVideoKey = list.first['id'] ?? list.first['topic'];
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveMyGeneratedVideos() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_myVideosPrefKey, jsonEncode(_myGeneratedVideos));
+    } catch (_) {}
+  }
+
+  Map<String, String>? _findExistingGeneratedVideo(String topic) {
+    final norm = topic.trim().toLowerCase();
+    for (final v in _myGeneratedVideos) {
+      final t = (v['topic'] ?? '').trim().toLowerCase();
+      if (t == norm || (t.isNotEmpty && norm.length >= 4 && (t.contains(norm) || norm.contains(t)))) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _openGenerateVideoDialog() async {
+    if (_isGeneratingVideo) return;
+    final ctrl = TextEditingController();
+    final topic = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: Text(
+            _t('توليد فيديو تعليمي', 'Generate Educational Video'),
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                _t(
+                  'ما هو الموضوع أو السؤال الذي تريد شرحه في فيديو من محتوى المادة؟',
+                  'What topic or question would you like explained in a video from course material?',
+                ),
+                style: const TextStyle(fontSize: 13.5),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                textDirection: widget.isArabic ? TextDirection.rtl : TextDirection.ltr,
+                decoration: InputDecoration(
+                  hintText: _t('مثال: الفرق بين TCP و UDP', 'e.g., Difference between TCP and UDP'),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onSubmitted: (val) => Navigator.of(ctx).pop(val.trim()),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(null),
+              child: Text(_t('إلغاء', 'Cancel')),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              icon: const Icon(Icons.movie_creation_outlined, size: 18),
+              label: Text(_t('توليد', 'Generate')),
+            ),
+          ],
+        );
+      },
+    );
+    ctrl.dispose();
+    if (topic == null || topic.trim().isEmpty || !mounted) return;
+    final cleanTopic = topic.trim();
+
+    final existing = _findExistingGeneratedVideo(cleanTopic);
+    if (existing != null) {
+      final key = existing['id'] ?? existing['topic'];
+      setState(() {
+        _selectedMyVideoKey = key;
+        _showMyVideosView = true;
+        _showQuizView = false;
+        _showVideosView = false;
+        _videoStatusMessage = _t(
+          'هذا الفيديو موجود مسبقاً في "فيديوهاتي" وتم فتحه مباشرة.',
+          'This topic already exists in "My Videos" and was opened directly.',
+        );
+      });
+      return;
+    }
+
+    setState(() {
+      _isGeneratingVideo = true;
+      _videoStatusMessage = _t(
+        'جاري إعداد السكربت والصوت وتوليد الفيديو من سلايدات المادة...',
+        'Generating script, voiceover, and MP4 video from course slides...',
+      );
+    });
+
+    try {
+      final resp = await http.post(
+        Uri.parse('$kDefaultBackendUrl/generate-video'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'topic': cleanTopic,
+          'lang': widget.isArabic ? 'ar' : 'en',
+        }),
+      );
+      if (resp.statusCode != 200) {
+        throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      final urlPath = (data['url_path'] ?? '').toString().trim();
+      final fullUrl = urlPath.startsWith('http') ? urlPath : '$kDefaultBackendUrl$urlPath';
+      final vidId = (data['id'] ?? DateTime.now().microsecondsSinceEpoch.toString()).toString();
+
+      String localSavedPath = '';
+      try {
+        final dlResp = await http.get(Uri.parse(fullUrl));
+        if (dlResp.statusCode == 200 && dlResp.bodyBytes.isNotEmpty) {
+          final homeDir = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+          final localDir = Directory('$homeDir/.local/share/net_ai/generated_videos');
+          if (!await localDir.exists()) {
+            await localDir.create(recursive: true);
+          }
+          final safeName = vidId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+          final localFile = File('${localDir.path}/${safeName}_$cleanTopic.mp4'.replaceAll(' ', '_'));
+          await localFile.writeAsBytes(dlResp.bodyBytes, flush: true);
+          if (await localFile.exists() && await localFile.length() > 0) {
+            localSavedPath = localFile.path;
+          }
+        }
+      } catch (_) {}
+
+      final entry = <String, String>{
+        'id': vidId,
+        'topic': (data['topic'] ?? cleanTopic).toString(),
+        'url': fullUrl,
+        'local_path': localSavedPath,
+        'created_at': DateTime.now().toIso8601String(),
+      };
+
+      if (!mounted) return;
+      setState(() {
+        _myGeneratedVideos.insert(0, entry);
+        _selectedMyVideoKey = vidId;
+        _isGeneratingVideo = false;
+        _showMyVideosView = true;
+        _showQuizView = false;
+        _showVideosView = false;
+        _videoStatusMessage = _t(
+          'تم توليد الفيديو وحفظه في "فيديوهاتي".',
+          'Video generated and saved to "My Videos".',
+        );
+      });
+      await _saveMyGeneratedVideos();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isGeneratingVideo = false;
+        _videoStatusMessage = _t('تعذر توليد الفيديو: $e', 'Failed to generate video: $e');
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_t('تعذر توليد الفيديو: $e', 'Video generation error: $e'))),
+      );
+    }
+  }
+
+  Future<void> _playGeneratedVideo(Map<String, String> item) async {
+    final localPath = (item['local_path'] ?? '').trim();
+    final remoteUrl = (item['url'] ?? '').trim();
+    String target = remoteUrl;
+    if (localPath.isNotEmpty && await File(localPath).exists()) {
+      target = localPath;
+    } else if (remoteUrl.isNotEmpty) {
+      try {
+        final dlResp = await http.get(Uri.parse(remoteUrl));
+        if (dlResp.statusCode == 200 && dlResp.bodyBytes.isNotEmpty) {
+          final homeDir = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+          final localDir = Directory('$homeDir/.local/share/net_ai/generated_videos');
+          if (!await localDir.exists()) {
+            await localDir.create(recursive: true);
+          }
+          final safeId = ((item['id'] ?? item['topic'] ?? 'video').toString())
+              .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+          final f = File('${localDir.path}/$safeId.mp4');
+          await f.writeAsBytes(dlResp.bodyBytes, flush: true);
+          if (await f.exists() && await f.length() > 0) {
+            target = f.path;
+            item['local_path'] = f.path;
+            await _saveMyGeneratedVideos();
+          }
+        }
+      } catch (_) {}
+    }
+    if (target.isEmpty) return;
+    final topic = (item['topic'] ?? 'Generated Video').trim();
+    await _stopCurrentVideoPlayback();
+    final player = Player();
+    final ctrl = VideoController(player);
+    setState(() {
+      _mkPlayer = player;
+      _mkVideoController = ctrl;
+      _activeVideoUrl = target;
+      _videoStatusMessage = _t('جاري تشغيل: $topic', 'Playing: $topic');
+    });
+    await player.open(Media(target), play: true);
+  }
+
+  Future<void> _deleteMyGeneratedVideo(String id) async {
+    Map<String, String>? removed;
+    for (final v in _myGeneratedVideos) {
+      if ((v['id'] ?? v['topic']) == id) {
+        removed = v;
+        break;
+      }
+    }
+    if (removed != null) {
+      final lp = (removed['local_path'] ?? '').trim();
+      if (lp.isNotEmpty) {
+        try {
+          final f = File(lp);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+    }
+    setState(() {
+      _myGeneratedVideos.removeWhere((v) => (v['id'] ?? v['topic']) == id);
+      if (_selectedMyVideoKey == id) {
+        _selectedMyVideoKey = _myGeneratedVideos.isNotEmpty
+            ? (_myGeneratedVideos.first['id'] ?? _myGeneratedVideos.first['topic'])
+            : null;
+      }
+    });
+    await _saveMyGeneratedVideos();
+  }
+
+  Widget _buildMyVideosPageBody() {
+    final isDark = widget.isDark;
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _t('فيديوهاتي', 'My Videos'),
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              ),
+              FilledButton.icon(
+                onPressed: _isGeneratingVideo ? null : _openGenerateVideoDialog,
+                icon: const Icon(Icons.add_circle_outline, size: 18),
+                label: Text(_t('توليد فيديو جديد', 'New Generated Video')),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_myGeneratedVideos.isEmpty)
+            Expanded(
+              child: Center(
+                child: Text(
+                  _t(
+                    'لا توجد فيديوهات مولّدة بعد. اضغط على أيقونة الفيديو في شريط الشات لتوليد فيديو من السلايدات.',
+                    'No generated videos yet. Tap the video icon in the chat bar to generate one from course slides.',
+                  ),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: isDark ? Colors.white70 : Colors.black54),
+                ),
+              ),
+            )
+          else
+            Expanded(
+              child: ListView.separated(
+                itemCount: _myGeneratedVideos.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, idx) {
+                  final item = _myGeneratedVideos[idx];
+                  final id = item['id'] ?? item['topic'] ?? '$idx';
+                  final topic = item['topic'] ?? 'Video';
+                  final selected = _selectedMyVideoKey == id;
+                  return Card(
+                    color: selected
+                        ? (isDark ? const Color(0xFF1E2D26) : const Color(0xFFECFDF5))
+                        : (isDark ? const Color(0xFF1A1F29) : Colors.white),
+                    child: ListTile(
+                      leading: const Icon(Icons.play_circle_fill, color: Color(0xFF16A34A), size: 30),
+                      title: Text(topic, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        (item['created_at'] ?? '').split('T').first,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: _t('تشغيل', 'Play'),
+                            icon: const Icon(Icons.play_arrow),
+                            onPressed: () {
+                              setState(() => _selectedMyVideoKey = id);
+                              _playGeneratedVideo(item);
+                            },
+                          ),
+                          IconButton(
+                            tooltip: _t('حذف', 'Delete'),
+                            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                            onPressed: () => _deleteMyGeneratedVideo(id),
+                          ),
+                        ],
+                      ),
+                      onTap: () {
+                        setState(() => _selectedMyVideoKey = id);
+                        _playGeneratedVideo(item);
+                      },
+                    ),
+                  );
+                },
+              ),
+            ),
+          if (_mkVideoController != null) ...[
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 300,
+              width: double.infinity,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black,
+                    border: Border.all(color: Colors.white24),
+                  ),
+                  child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildVideosPageBody() {
     final isDark = widget.isDark;
-    final chapters = [1, 2, 3, 4, 5, 6];
-    final chVideos = _videosForChapter(_selectedVideoChapter);
+    final videos = _allCourseVideos;
+    final activeKey = (_selectedVideoKey != null &&
+            videos.asMap().entries.any((e) => _videoEntryId(e.value, e.key) == _selectedVideoKey))
+        ? _selectedVideoKey!
+        : (videos.isNotEmpty ? _videoEntryId(videos.first, 0) : '');
 
-    String activeKey;
-    if (chVideos.isEmpty) {
-      activeKey = '';
-    } else {
-      final keys = [for (int i = 0; i < chVideos.length; i++) _videoItemKey(chVideos[i], i)];
-      activeKey = (_selectedVideoKey != null && keys.contains(_selectedVideoKey))
-          ? _selectedVideoKey!
-          : keys.first;
+    Map<String, String>? selectedItem;
+    for (int i = 0; i < videos.length; i++) {
+      if (_videoEntryId(videos[i], i) == activeKey) {
+        selectedItem = videos[i];
+        break;
+      }
     }
+    if (selectedItem == null && videos.isNotEmpty) {
+      selectedItem = videos.first;
+    }
+
+    final selectedTitle = selectedItem != null
+        ? (selectedItem['title'] ?? 'Network Video 1').trim()
+        : 'Network Video 1';
+    final selectedPct = (_videoWatchPercent[selectedTitle] ?? 0.0).clamp(0.0, 100.0);
+    final isSeen = _videoWatchedIds.contains(selectedTitle) || selectedPct >= 1.0;
 
     return Center(
       child: ConstrainedBox(
@@ -2066,75 +2572,93 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                     _t('محاضرات الفيديو (NES 312)', 'Lecture Videos (NES 312)'),
                     style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                   ),
-                ],
-              ),
-              const SizedBox(height: 24),
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      value: _selectedVideoChapter,
-                      decoration: InputDecoration(
-                        labelText: _t('شابتر', 'Chapter'),
-                        filled: true,
-                        fillColor: isDark ? const Color(0xFF1E222B) : Colors.white,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      items: chapters
-                          .map(
-                            (ch) => DropdownMenuItem<int>(
-                              value: ch,
-                              child: Text(_t('شابتر $ch', 'Chapter $ch')),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val == null) return;
-                        final nextList = _videosForChapter(val);
-                        _stopCurrentVideoPlayback();
-                        setState(() {
-                          _selectedVideoChapter = val;
-                          _selectedVideoKey = nextList.isNotEmpty
-                              ? _videoItemKey(nextList.first, 0)
-                              : null;
-                          _videoStatusMessage = null;
-                        });
-                      },
+                  Text(
+                    '${videos.length} ${_t('فيديو', 'videos')}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: isDark ? Colors.white70 : Colors.black54,
                     ),
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    flex: 2,
-                    child: DropdownButtonFormField<String>(
-                      value: chVideos.isEmpty ? null : activeKey,
-                      decoration: InputDecoration(
-                        labelText: _t('جزء', 'Part'),
-                        filled: true,
-                        fillColor: isDark ? const Color(0xFF1E222B) : Colors.white,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      items: [
-                        for (int i = 0; i < chVideos.length; i++)
-                          DropdownMenuItem<String>(
-                            value: _videoItemKey(chVideos[i], i),
-                            child: Text(_partLabel(i, _selectedVideoChapter)),
-                          ),
-                      ],
-                      onChanged: chVideos.isEmpty
-                          ? null
-                          : (val) {
-                              if (val == null) return;
+                ],
+              ),
+              const SizedBox(height: 22),
+              if (videos.isEmpty)
+                Center(
+                  child: Text(
+                    _videoStatusMessage ??
+                        _t(
+                          'لا توجد فيديوهات في assets/network_videos.txt',
+                          'No videos in assets/network_videos.txt',
+                        ),
+                  ),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1A1F29) : Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isDark ? Colors.white12 : Colors.black12,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: activeKey.isEmpty ? null : activeKey,
+                            isExpanded: true,
+                            menuMaxHeight: 320,
+                            dropdownColor: isDark ? const Color(0xFF1E2430) : Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                            items: [
+                              for (int i = 0; i < videos.length; i++)
+                                DropdownMenuItem<String>(
+                                  value: _videoEntryId(videos[i], i),
+                                  child: Text(
+                                    (videos[i]['title'] ?? 'Network Video ${i + 1}').trim(),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                            onChanged: (val) {
+                              if (val == null || val == activeKey) return;
                               _stopCurrentVideoPlayback();
                               setState(() {
                                 _selectedVideoKey = val;
                                 _videoStatusMessage = null;
                               });
                             },
-                    ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        '${selectedPct.toStringAsFixed(0)}%',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.tealAccent.shade100 : Colors.teal.shade800,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Icon(
+                        isSeen ? Icons.visibility : Icons.visibility_outlined,
+                        size: 23,
+                        color: isSeen
+                            ? const Color(0xFF2563EB)
+                            : (isDark ? Colors.grey.shade500 : Colors.grey.shade500),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 20),
+                ),
+              const SizedBox(height: 18),
               SizedBox(
                 height: 48,
                 child: ElevatedButton.icon(
@@ -2157,10 +2681,21 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                   ),
                 ),
               ),
+              if (_videoStatusMessage != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _videoStatusMessage!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: isDark ? Colors.white70 : Colors.black87,
+                  ),
+                ),
+              ],
               if (_mkVideoController != null) ...[
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 SizedBox(
-                  height: 360,
+                  height: 340,
                   width: double.infinity,
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(10),
@@ -2174,7 +2709,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                   ),
                 ),
               ],
-
             ],
           ),
         ),
@@ -2549,18 +3083,16 @@ Card(
                   selectedTileColor:
                       isDark ? const Color(0xFF1E3A3A) : const Color(0xFFD9F2EE),
                   leading: const Icon(Icons.chat_bubble_outline, size: 18),
-                  title: Tooltip(
-                    message: s.title,
-                    child: Text(
-                      s.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textDirection: titleDir,
-                    ),
+                  title:Text(
+                    s.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textDirection: titleDir,
                   ),
                   onTap: () {
                     setState(() {
                       _activeSessionId = s.id;
+                      _showMyVideosView = false;
                       _showQuizView = false;
                       _showVideosView = false;
                     });
@@ -2600,6 +3132,25 @@ Card(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                OutlinedButton.icon(
+                  onPressed: () {
+                    final scaffoldState = Scaffold.maybeOf(context);
+                    if (scaffoldState != null && scaffoldState.hasDrawer && scaffoldState.isDrawerOpen) {
+                      Navigator.of(context).pop();
+                    }
+                    setState(() {
+                      _showMyVideosView = true;
+                      _showVideosView = false;
+                      _showQuizView = false;
+                    });
+                  },
+                  icon: const Icon(Icons.video_library_outlined, size: 17),
+                  label: Text(
+                    _t('فيديوهاتي', 'My Videos'),
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 OutlinedButton.icon(
                   onPressed: () {
                     final scaffoldState = Scaffold.maybeOf(context);
@@ -2715,6 +3266,9 @@ Card(
                 style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                 onPressed: () {
                   setState(() {
+                    _showMyVideosView = false;
+                    _showVideosView = false;
+                    _showQuizView = false;
                     if (showRaw) {
                       _showRawMermaidIds.remove(cardKey);
                     } else {
@@ -2991,7 +3545,9 @@ Card(
           Expanded(
             child: _showVideosView
                 ? _buildVideosPageBody()
-                : _showQuizView
+                :_showMyVideosView
+     ? _buildMyVideosPageBody()
+     : _showQuizView
                     ? _buildQuizBody()
                 : Column(
                     children: [
@@ -3126,18 +3682,25 @@ Card(
                             child: Row(
                               children: [
                                 IconButton.outlined(
-                                  tooltip: _t(
-                                    'إرفاق صورة (حتى 3 لكل رسالة)',
-                                    'Attach Image (up to 3 per message)',
-                                  ),
+                                  tooltip: _t('توليد فيديو', 'Generate Video'),
+                                  onPressed: (_isSending || _isGeneratingVideo) ? null : _openGenerateVideoDialog,
+                                  icon: _isGeneratingVideo
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        )
+                                      : const Icon(Icons.videocam_outlined),
+                                ),
+                                const SizedBox(width: 6),
+                                IconButton.outlined(
+                                  tooltip: _t('اختيار صورة', 'Select Picture'),
                                   onPressed: _isSending ? null : _pickImage,
                                   icon: const Icon(Icons.image_outlined),
                                 ),
                                 const SizedBox(width: 6),
                                 IconButton.outlined(
-                                  tooltip: _isRecordingVoice
-                                      ? _t('إيقاف التسجيل', 'Stop Recording')
-                                      : _t('تسجيل صوتي', 'Voice Input'),
+                                  tooltip: _isRecordingVoice ? _t('إيقاف التسجيل', 'Stop Recording') : _t('تسجيل صوتي', 'Voice Input'),
                                   onPressed: (_isSending || _isTranscribing)
                                       ? null
                                       : _toggleMicRecording,
@@ -3393,7 +3956,18 @@ Card(
   }
 
   Future<void> _sendMessage() async {
-    if (_isSending) return;
+    if (_isSending || _isTranscribing) return;
+    if (_isRecordingVoice) {
+      final spokenText = await _stopMicAndTranscribe();
+      if (!mounted) return;
+      if (spokenText.isNotEmpty) {
+        final current = _msgController.text.trim();
+        _msgController.text = current.isEmpty ? spokenText : '$current $spokenText';
+        _msgController.selection = TextSelection.fromPosition(
+          TextPosition(offset: _msgController.text.length),
+        );
+      }
+    }
     final txt = _msgController.text.trim();
     final imgs = List<String>.from(_attachedImagePaths);
     if (txt.isEmpty && imgs.isEmpty) return;

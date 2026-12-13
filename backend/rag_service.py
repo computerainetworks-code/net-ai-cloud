@@ -248,36 +248,120 @@ def generate_grounded_answer(
     )
     effective_sys_prompt = f"{_lang_directive}\n\n{SYSTEM_PROMPT}"
 
-    if GOOGLE_API_KEY:
-        client = genai.Client(api_key=GOOGLE_API_KEY)
-        resp = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config={"system_instruction": effective_sys_prompt},
-        )
-        if resp.text:
-            return resp.text
+    from pathlib import Path
+    _env_vals = {}
+    for _ef in (Path(__file__).resolve().parent / ".env", Path(__file__).resolve().parent.parent / ".env"):
+        if _ef.exists():
+            try:
+                for _rl in _ef.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    _s = _rl.strip()
+                    if _s and not _s.startswith("#") and "=" in _s:
+                        _k, _v = _s.split("=", 1)
+                        _env_vals[_k.strip().lower()] = _v.strip().strip('"').strip("'")
+            except Exception:
+                pass
 
-    if OPENROUTER_API_KEY:
-        r = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": "google/gemini-2.5-flash-lite",
-                "messages": [
-                    {"role": "system", "content": effective_sys_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-            },
-            timeout=30,
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
+    def _get_k(*names):
+        for nm in names:
+            v = (os.getenv(nm) or "").strip()
+            if v:
+                return v
+            vl = _env_vals.get(nm.lower(), "").strip()
+            if vl:
+                return vl
+        return ""
 
-    raise RuntimeError("لم يتم العثور على مفتاح LLM صالح في .env")
+    _g_key = _get_k("Google_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY")
+    _groq_key = _get_k("Groq_API_KEY", "GROQ_API_KEY")
+    _or_key = _get_k("OpenRouter_API_KEY", "OPENROUTER_API_KEY")
+    _g_model = _get_k("GEMINI_MODEL") or (GEMINI_MODEL if isinstance(GEMINI_MODEL, str) and GEMINI_MODEL.strip() else "gemini-2.5-flash")
+
+    if _g_key:
+        try:
+            if genai is not None:
+                client = genai.Client(api_key=_g_key)
+                resp = client.models.generate_content(
+                    model=_g_model,
+                    contents=prompt,
+                    config={"system_instruction": effective_sys_prompt},
+                )
+                if resp is not None and getattr(resp, "text", None):
+                    return resp.text
+        except Exception:
+            pass
+        try:
+            gr = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{_g_model}:generateContent",
+                params={"key": _g_key},
+                headers={"Content-Type": "application/json"},
+                json={
+                    "system_instruction": {"parts": [{"text": effective_sys_prompt}]},
+                    "contents": [{"parts": [{"text": prompt}]}],
+                },
+                timeout=25,
+            )
+            if gr.status_code < 400:
+                gdata = gr.json() or {}
+                gcands = gdata.get("candidates") or []
+                if gcands:
+                    gparts = (((gcands[0] or {}).get("content") or {}).get("parts")) or []
+                    gtxt = "".join(str(pt.get("text") or "") for pt in gparts if isinstance(pt, dict)).strip()
+                    if gtxt:
+                        return gtxt
+        except Exception:
+            pass
+
+    if _groq_key:
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {_groq_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": _get_k("GROQ_MODEL") or "llama-3.3-70b-versatile",
+                    "messages": [
+                        {"role": "system", "content": effective_sys_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                timeout=25,
+            )
+            if r.status_code < 400:
+                data = r.json() or {}
+                msg = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content")
+                if msg:
+                    return msg
+        except Exception:
+            pass
+
+    if _or_key:
+        try:
+            r = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {_or_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": _get_k("OPENROUTER_MODEL") or "openrouter/free",
+                    "messages": [
+                        {"role": "system", "content": effective_sys_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                timeout=25,
+            )
+            if r.status_code < 400:
+                data = r.json() or {}
+                msg = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content")
+                if msg:
+                    return msg
+        except Exception:
+            pass
+
+    return "عذراً، تعذّر الحصول على رد من خدمة الذكاء الاصطناعي حالياً. يرجى المحاولة مرة أخرى."
 
 
 import difflib
