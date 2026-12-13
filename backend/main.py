@@ -401,20 +401,99 @@ _gen_vid_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/generated_videos", StaticFiles(directory=str(_gen_vid_dir)), name="generated_videos")
 
 
+
+import httpx as _httpx
+
+VIDEO_WORKER_URL = (os.environ.get("VIDEO_WORKER_URL") or "").strip().rstrip("/")
+VIDEO_SERVICE_SECRET = (os.environ.get("VIDEO_SERVICE_SECRET") or "").strip()
+
+
+def _worker_headers() -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if VIDEO_SERVICE_SECRET:
+        headers["X-Video-Secret"] = VIDEO_SERVICE_SECRET
+    return headers
+
+
+def _full_worker_video_url(path_or_url: Optional[str]) -> Optional[str]:
+    if not path_or_url:
+        return None
+    if path_or_url.startswith("http://") or path_or_url.startswith("https://"):
+        return path_or_url
+    if not VIDEO_WORKER_URL:
+        return path_or_url
+    return f"{VIDEO_WORKER_URL}/{path_or_url.lstrip('/')}"
+
+
 @app.post("/generate-video")
 async def generate_video_endpoint(req: GenerateVideoRequest):
     topic = (req.topic or "").strip()
     if not topic:
         raise HTTPException(status_code=400, detail="Topic is required.")
+    lang = req.lang or "ar"
+
+    if VIDEO_WORKER_URL:
+        try:
+            async with _httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(
+                    f"{VIDEO_WORKER_URL}/video/jobs",
+                    json={"topic": topic, "lang": lang, "context": ""},
+                    headers=_worker_headers(),
+                )
+            if resp.status_code == 400:
+                raise HTTPException(status_code=400, detail=resp.text)
+            resp.raise_for_status()
+            data = resp.json()
+            dl_url = _full_worker_video_url(data.get("download_url"))
+            return {
+                "status": data.get("status", "queued"),
+                "cached": bool(data.get("cached", False)),
+                "job_id": data.get("job_id"),
+                "cache_key": data.get("cache_key"),
+                "queue_position": data.get("queue_position"),
+                "video_url": dl_url,
+                "download_url": dl_url,
+            }
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Dedicated video worker error: {e}")
+
     try:
-        result = await generate_topic_video(topic=topic, lang=req.lang or "ar")
+        result = await generate_topic_video(topic=topic, lang=lang)
         return result
     except InvalidTopicError:
         msg = (
             "أدخلت موضوعاً غير واضح أو غير مناسب. يرجى إدخال موضوع أو سؤال محدد في مادة الشبكات لتوليد الفيديو."
-            if (req.lang or "ar").lower().startswith("ar")
+            if lang.lower().startswith("ar")
             else "Invalid or unclear input. Please enter a specific networking topic or question to generate a video."
         )
         raise HTTPException(status_code=400, detail=msg)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Video generation failed: {e}")
+
+
+@app.get("/video-status/{job_id}")
+async def video_status_endpoint(job_id: str):
+    if not VIDEO_WORKER_URL:
+        raise HTTPException(status_code=400, detail="VIDEO_WORKER_URL is not configured.")
+    try:
+        async with _httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.get(
+                f"{VIDEO_WORKER_URL}/video/jobs/{job_id}",
+                headers=_worker_headers(),
+            )
+        if resp.status_code == 404:
+            raise HTTPException(status_code=404, detail="Video job not found.")
+        resp.raise_for_status()
+        data = resp.json()
+        dl_url = _full_worker_video_url(data.get("download_url"))
+        return {
+            **data,
+            "video_url": dl_url,
+            "download_url": dl_url,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch video job status: {e}")

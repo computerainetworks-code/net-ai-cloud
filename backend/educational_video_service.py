@@ -130,31 +130,28 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
 
     if lang_norm == "ar":
         lang_instruction = (
-            "Write the explanation primarily in clear, natural Arabic for an Arabic-speaking Computer Networks student. "
-            "Whenever you use a technical English term (such as TCP, UDP, Segment, Datagram, Packet, Port, Handshake, Reliability, Latency, Flow Control, Congestion Control), "
-            "write the English term alongside a clear Arabic translation/explanation in the same sentence so both Arabic and English technical terms are understood. "
-            "Keep full sentences in Arabic rather than long English-only paragraphs."
+            "Write in simple, clear, friendly Arabic suitable for a university student reviewing Computer Networks. "
+            "Keep sentences direct, easy to follow, and free of overly dense academic jargon. "
+            "When mentioning an English term (like TCP, UDP, Port, Segment, Handshake), keep it brief and natural inside the Arabic sentence so there is no awkward jump between languages."
         )
     else:
         lang_instruction = (
-            "Write the entire explanation and narration in clear, thorough English suitable for a Computer Networks (NES 312) student."
+            "Write in simple, clear, student-friendly English for a Computer Networks student. "
+            "Keep explanations structured, easy to grasp, and concise without unnecessary fluff."
         )
 
     prompt = (
-        f"You are an expert Computer Networks (NES 312) professor recording a comprehensive, well-paced educational video.\n"
-        f"Topic requested by student: {topic}\n\n"
-        f"Target pacing & depth:\n"
-        f"- Total spoken duration should naturally be around 3 to 5 minutes when narrated at a calm, clear educational pace.\n"
-        f"- Start at Step 0 (foundations, problem motivation, core definitions) and progress systematically through detailed mechanics, worked examples, and edge cases up to Step 100 (full summary and review).\n"
-        f"- Explain clearly even for a student who studied the topic earlier and needs a thorough refresher without skipping steps.\n"
-        f"- Language rule: {lang_instruction}\n"
-        f"- Produce exactly 8 structured slides. Each slide must have 3-4 clear, substantive bullet points and a thorough narration of 5-7 sentences.\n"
-        f"- Use the course material context below as primary reference and complete standard NES 312 networking details accurately.\n\n"
-        f"Return strictly valid JSON (no markdown fences) as a JSON list of 8 objects, each with:\n"
-        f'  - "title": clear slide title with step label\n'
-        f'  - "bullets": list of 3 to 4 informative bullet points\n'
-        f'  - "narration": thorough spoken explanation (5-7 sentences)\n\n'
-        f"Course Material Context:\n{context[:6500] if context else 'Standard NES 312 Computer Networks curriculum.'}"
+        f"You are a helpful Computer Networks tutor explaining a topic clearly and simply.\n"
+        f"Topic: {topic}\n\n"
+        f"Guidelines:\n"
+        f"- Keep explanations simple, practical, and easy to understand step by step.\n"
+        f"- Progress smoothly from basic idea (Step 0) to key mechanics, examples, and summary (Step 100).\n"
+        f"- {lang_instruction}\n"
+        f"- Produce exactly 8 slides. Each slide should have 3 concise bullet points and a clear 4-5 sentence narration.\n"
+        f"- Use the course material below if relevant, or standard networking concepts.\n\n"
+        f"Return strictly valid JSON (no markdown fences) as a list of 8 objects with keys: "
+        f'"title", "bullets", "narration".\n\n'
+        f"Course Material Context:\n{context[:5000] if context else 'Standard Computer Networks concepts.'}"
     )
 
     if gemini_key and genai is not None:
@@ -381,7 +378,7 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
         },
     ]
 
-def _load_font(size: int, bold: bool = False):
+def _load_ar_font(size: int, bold: bool = False):
     candidates = [
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf" if bold else "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -396,26 +393,100 @@ def _load_font(size: int, bold: bool = False):
     return ImageFont.load_default()
 
 
-def _shape_arabic_if_needed(text: str) -> str:
-    if not text or not any("\u0600" <= ch <= "\u06FF" for ch in text):
-        return text
+def _load_en_font(size: int, bold: bool = False):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            try:
+                return ImageFont.truetype(p, size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _sanitize_display_text(text: str) -> str:
+    cleaned = (text or "").replace("—", " - ").replace("–", " - ").replace("•", "-")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _shape_ar_run(ar_text: str) -> str:
+    s = ar_text.strip()
+    if not s:
+        return ""
     try:
         import arabic_reshaper  # type: ignore
         from bidi.algorithm import get_display  # type: ignore
-        return get_display(arabic_reshaper.reshape(text))
+        return get_display(arabic_reshaper.reshape(s))
     except Exception:
-        return text
+        return s
 
-def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font: Any, max_w: int) -> List[str]:
-    words = text.split()
+
+def _draw_mixed_line(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    line_text: str,
+    size: int,
+    fill: tuple[int, int, int],
+    bold: bool = False,
+) -> None:
+    """Draws Arabic and Latin/numeric runs using dedicated fonts so no glyph becomes a missing box."""
+    ar_font = _load_ar_font(size, bold=bold)
+    en_font = _load_en_font(size, bold=bold)
+    clean = _sanitize_display_text(line_text)
+    if not clean:
+        return
+
+    tokens = re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+|[A-Za-z0-9_./:+-]+|\s+|.", clean)
+    runs: List[tuple[str, str]] = []
+    for tok in tokens:
+        if re.search(r"[\u0600-\u06FF]", tok):
+            kind = "ar"
+        elif re.fullmatch(r"\s+", tok):
+            kind = runs[-1][0] if runs else "en"
+        else:
+            kind = "en"
+        if runs and runs[-1][0] == kind:
+            runs[-1] = (kind, runs[-1][1] + tok)
+        else:
+            runs.append((kind, tok))
+
+    x, y = xy
+    for kind, chunk in runs:
+        if not chunk:
+            continue
+        if kind == "ar":
+            disp = _shape_ar_run(chunk)
+            font = ar_font
+        else:
+            disp = chunk
+            font = en_font
+        draw.text((x, y), disp, fill=fill, font=font)
+        bbox = draw.textbbox((x, y), disp, font=font)
+        x = max(x + 4, bbox[2] + 2)
+
+
+def _wrap_simple_lines(draw: ImageDraw.ImageDraw, text: str, size: int, max_w: int, bold: bool = False) -> List[str]:
+    clean = _sanitize_display_text(text)
+    words = clean.split()
     if not words:
         return []
+    ar_font = _load_ar_font(size, bold=bold)
+    en_font = _load_en_font(size, bold=bold)
+
+    def _measure(s: str) -> int:
+        f = ar_font if re.search(r"[\u0600-\u06FF]", s) else en_font
+        b = draw.textbbox((0, 0), s, font=f)
+        return b[2] - b[0]
+
     lines: List[str] = []
     cur = words[0]
     for w in words[1:]:
         cand = f"{cur} {w}"
-        bbox = draw.textbbox((0, 0), cand, font=font)
-        if (bbox[2] - bbox[0]) <= max_w:
+        if _measure(cand) <= max_w:
             cur = cand
         else:
             lines.append(cur)
@@ -437,49 +508,51 @@ def _render_slide(
     img = Image.new("RGB", (w, h), (15, 23, 42))
     draw = ImageDraw.Draw(img)
 
-    draw.rectangle([0, 0, w, 10], fill=(16, 185, 129))
-    draw.rounded_rectangle([32, 24, w - 32, h - 24], radius=18, fill=(24, 35, 56), outline=(71, 85, 105), width=2)
+    # Top accent bar and clean card container
+    draw.rectangle([0, 0, w, 8], fill=(16, 185, 129))
+    draw.rounded_rectangle([36, 24, w - 36, h - 24], radius=16, fill=(24, 35, 56), outline=(51, 65, 85), width=2)
 
-    hdr_font = _load_font(20, bold=True)
-    title_font = _load_font(34, bold=True)
-    bullet_font = _load_font(24, bold=False)
-    cap_font = _load_font(19, bold=False)
+    # Topic & Slide counter (using clean ASCII digits)
+    _draw_mixed_line(draw, (64, 44), f"net.AI  |  {_sanitize_display_text(topic)}", 18, (52, 211, 153), bold=True)
+    badge_text = f"Slide {idx} of {total}"
+    draw.rounded_rectangle([w - 185, 38, w - 64, 72], radius=8, fill=(30, 41, 59), outline=(100, 116, 139), width=1)
+    _draw_mixed_line(draw, (w - 168, 45), badge_text, 17, (241, 245, 249), bold=True)
 
-    top_label = _shape_arabic_if_needed(f"net.AI  •  {topic}")
-    draw.text((64, 46), top_label, fill=(52, 211, 153), font=hdr_font)
-    draw.rounded_rectangle([w - 150, 40, w - 60, 76], radius=10, fill=(30, 41, 59), outline=(100, 116, 139), width=1)
-    draw.text((w - 130, 47), f"{idx} / {total}", fill=(248, 250, 252), font=hdr_font)
-
-    y = 92
-    for line in _wrap_lines(draw, _shape_arabic_if_needed(title), title_font, w - 140)[:2]:
-        draw.text((64, y), line, fill=(248, 250, 252), font=title_font)
-        y += 42
+    # Slide Title
+    y = 88
+    for line in _wrap_simple_lines(draw, title, 30, w - 150, bold=True)[:2]:
+        _draw_mixed_line(draw, (64, y), line, 30, (248, 250, 252), bold=True)
+        y += 40
 
     y += 8
-    draw.line([(64, y), (w - 64, y)], fill=(71, 85, 105), width=2)
-    y += 18
+    draw.line([(64, y), (w - 64, y)], fill=(51, 65, 85), width=2)
+    y += 20
 
+    # Key points
     for b in bullets[:4]:
-        shaped_b = _shape_arabic_if_needed(f"•  {b}")
-        for line in _wrap_lines(draw, shaped_b, bullet_font, w - 155):
+        for line in _wrap_simple_lines(draw, f"- {b}", 22, w - 165, bold=False):
             if y > h - 195:
                 break
-            draw.text((76, y), line, fill=(226, 232, 240), font=bullet_font)
-            y += 33
+            _draw_mixed_line(draw, (76, y), line, 22, (226, 232, 240), bold=False)
+            y += 32
         y += 8
 
-    draw.rounded_rectangle([64, h - 168, w - 64, h - 48], radius=14, fill=(15, 23, 42), outline=(52, 211, 153), width=1)
-    cap_y = h - 154
-    for line in _wrap_lines(draw, _shape_arabic_if_needed(narration), cap_font, w - 165)[:3]:
-        draw.text((82, cap_y), line, fill=(203, 213, 225), font=cap_font)
+    # Summary / caption box at bottom
+    draw.rounded_rectangle([64, h - 164, w - 64, h - 46], radius=12, fill=(15, 23, 42), outline=(52, 211, 153), width=1)
+    cap_y = h - 148
+    for line in _wrap_simple_lines(draw, narration, 18, w - 165, bold=False)[:3]:
+        _draw_mixed_line(draw, (82, cap_y), line, 18, (203, 213, 225), bold=False)
         cap_y += 28
 
     img.save(out_png, format="PNG")
 
 def _split_bilingual_segments(text: str, preferred_lang: str) -> List[tuple[str, str]]:
-    """Splits text into chunks tagged ('ar', chunk) or ('en', chunk) for cleaner bilingual TTS."""
-    tokens = re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+|[A-Za-z0-9_./+-]+|[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFA-Za-z0-9_./+-]+", text)
-    segments: List[tuple[str, str]] = []
+    """Splits text into cohesive ('ar', chunk) or ('en', chunk) segments while keeping short terms smooth."""
+    tokens = re.findall(
+        r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+|[A-Za-z0-9_./+-]+|[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFA-Za-z0-9_./+-]+",
+        text,
+    )
+    raw_segs: List[tuple[str, str]] = []
     cur_lang: Optional[str] = None
     cur_buf: List[str] = []
 
@@ -499,16 +572,58 @@ def _split_bilingual_segments(text: str, preferred_lang: str) -> List[tuple[str,
         else:
             merged = "".join(cur_buf).strip()
             if re.search(r"[\u0600-\u06FFA-Za-z0-9]", merged):
-                segments.append((cur_lang, merged))
+                raw_segs.append((cur_lang, merged))
             cur_lang = tok_lang
             cur_buf = [tok]
 
     if cur_buf:
         merged = "".join(cur_buf).strip()
         if re.search(r"[\u0600-\u06FFA-Za-z0-9]", merged):
-            segments.append((cur_lang or preferred_lang, merged))
+            raw_segs.append((cur_lang or preferred_lang, merged))
 
-    return segments or [(preferred_lang, text)]
+    if not raw_segs:
+        return [(preferred_lang, text)]
+
+    # Avoid tiny 1-2 word English fragments interrupting Arabic narration unless preferred_lang == 'en'
+    if preferred_lang == "ar":
+        smoothed: List[tuple[str, str]] = []
+        for lang, chunk in raw_segs:
+            words = chunk.split()
+            if lang == "en" and len(words) <= 2 and smoothed and smoothed[-1][0] == "ar":
+                prev_lang, prev_txt = smoothed[-1]
+                smoothed[-1] = (prev_lang, f"{prev_txt} {chunk}")
+            elif smoothed and smoothed[-1][0] == lang:
+                prev_lang, prev_txt = smoothed[-1]
+                smoothed[-1] = (prev_lang, f"{prev_txt} {chunk}")
+            else:
+                smoothed.append((lang, chunk))
+        return smoothed or raw_segs
+
+    merged_same: List[tuple[str, str]] = []
+    for lang, chunk in raw_segs:
+        if merged_same and merged_same[-1][0] == lang:
+            merged_same[-1] = (lang, f"{merged_same[-1][1]} {chunk}")
+        else:
+            merged_same.append((lang, chunk))
+    return merged_same
+
+
+
+_TTS_SEM = asyncio.Semaphore(2)
+_FFMPEG_SEM = asyncio.Semaphore(1)
+
+async def _synth_one_part(idx: int, seg_lang: str, seg_text: str, ar_voice: str, en_voice: str, tmp_dir: Path) -> Optional[Path]:
+    voice = en_voice if seg_lang == "en" else ar_voice
+    p_mp3 = tmp_dir / f"part_{idx:02d}.mp3"
+    try:
+        rate_arg = "-10%" if seg_lang == "en" else "+0%"
+        comm = edge_tts.Communicate(text=seg_text, voice=voice, rate=rate_arg)
+        await asyncio.wait_for(comm.save(str(p_mp3)), timeout=25.0)
+        if p_mp3.exists() and p_mp3.stat().st_size > 0:
+            return p_mp3
+    except Exception:
+        return None
+    return None
 
 
 async def _synth_narration_to_mp3(narration: str, out_mp3: Path, preferred_lang: str, tmp_dir: Path) -> None:
@@ -516,20 +631,14 @@ async def _synth_narration_to_mp3(narration: str, out_mp3: Path, preferred_lang:
     en_voice = _env("EDGE_TTS_EN_VOICE") or "en-US-AndrewNeural"
 
     parts = _split_bilingual_segments(narration, preferred_lang)
-    part_files: List[Path] = []
-    for idx, (seg_lang, seg_text) in enumerate(parts):
-        voice = en_voice if seg_lang == "en" else ar_voice
-        p_mp3 = tmp_dir / f"part_{idx:02d}.mp3"
-        try:
-            comm = edge_tts.Communicate(text=seg_text, voice=voice)
-            await comm.save(str(p_mp3))
-            if p_mp3.exists() and p_mp3.stat().st_size > 0:
-                part_files.append(p_mp3)
-        except Exception:
-            continue
+    tasks = [
+        _synth_one_part(idx, seg_lang, seg_text, ar_voice, en_voice, tmp_dir)
+        for idx, (seg_lang, seg_text) in enumerate(parts)
+    ]
+    results = await asyncio.gather(*tasks)
+    part_files: List[Path] = [p for p in results if p is not None]
 
     if not part_files:
-        # إنشاء ملف صوتي صامت احتياطي إذا تعذر الاتصال بخدمة TTS
         subprocess.run(
             ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "2.5", "-q:a", "9", str(out_mp3)],
             check=True,
@@ -564,7 +673,6 @@ async def _synth_narration_to_mp3(narration: str, out_mp3: Path, preferred_lang:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-
 
 def _probe_duration(media_path: Path) -> float:
     res = subprocess.run(
@@ -610,9 +718,10 @@ async def generate_topic_video(topic: str, lang: str = "ar") -> dict[str, Any]:
 
             _render_slide(png_path, topic_clean, title, bullets, narration, i, len(slides))
             await _synth_narration_to_mp3(narration, mp3_path, lang_norm, tmp_path)
-            dur = max(18.0, _probe_duration(mp3_path) + 0.6)
+            dur = max(8.0, _probe_duration(mp3_path) + 0.4)
 
-            subprocess.run(
+            await asyncio.to_thread(
+                subprocess.run,
                 [
                     "ffmpeg",
                     "-y",
@@ -626,6 +735,8 @@ async def generate_topic_video(topic: str, lang: str = "ar") -> dict[str, Any]:
                     f"{dur:.2f}",
                     "-c:v",
                     "libx264",
+                    "-preset",
+                    "veryfast",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:a",
@@ -643,7 +754,8 @@ async def generate_topic_video(topic: str, lang: str = "ar") -> dict[str, Any]:
 
         concat_list = tmp_path / "segments.txt"
         concat_list.write_text("\n".join(f"file '{p.as_posix()}'" for p in seg_paths) + "\n", encoding="utf-8")
-        subprocess.run(
+        await asyncio.to_thread(
+            subprocess.run,
             [
                 "ffmpeg",
                 "-y",

@@ -460,6 +460,11 @@ def _check_auth(x_video_secret: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+@app.get("/")
+async def root() -> dict[str, Any]:
+    return {"service": "net.AI Dedicated Video Worker", "ok": True}
+
+
 @app.get("/health")
 async def health() -> dict[str, Any]:
     return {"ok": True, "queue_size": JOB_QUEUE.qsize(), "cached_videos": len(list(CACHE_DIR.glob("*.mp4")))}

@@ -2215,65 +2215,70 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   Future<void> _openGenerateVideoDialog() async {
     if (_isGeneratingVideo) return;
     final ctrl = TextEditingController();
+    void closeDialog(BuildContext ctx, String? result) {
+      FocusScope.of(ctx).unfocus();
+      Navigator.of(ctx).pop(result);
+    }
+
     final topic = await showDialog<String>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
+            final canGenerate = ctrl.text.trim().isNotEmpty;
             return AlertDialog(
-          title: Text(
-            _t('توليد فيديو تعليمي', 'Generate Educational Video'),
-            style: const TextStyle(fontWeight: FontWeight.bold),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                _t(
-                  'ما هو الموضوع أو السؤال الذي تريد شرحه في فيديو من محتوى المادة؟',
-                  'What topic or question would you like explained in a video from course material?',
-                ),
-                style: const TextStyle(fontSize: 13.5),
+              title: Text(
+                _t('توليد فيديو تعليمي', 'Generate Educational Video'),
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                autofocus: true,
-                textDirection: widget.isArabic ? TextDirection.rtl : TextDirection.ltr,
-                onChanged: (_) => setDialogState(() {}),
-                decoration: InputDecoration(
-                  hintText: _t('مثال: الفرق بين TCP و UDP', 'e.g., Difference between TCP and UDP'),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                onSubmitted: (val) {
-                  if (val.trim().isNotEmpty) {
-                    Navigator.of(ctx).pop(val.trim());
-                  }
-                },
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    _t(
+                      'ما هو الموضوع أو السؤال الذي تريد شرحه في فيديو من محتوى المادة؟',
+                      'What topic or question would you like explained in a video from course material?',
+                    ),
+                    style: const TextStyle(fontSize: 13.5),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: ctrl,
+                    textDirection: widget.isArabic ? TextDirection.rtl : TextDirection.ltr,
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: InputDecoration(
+                      hintText: _t('مثال: الفرق بين TCP و UDP', 'e.g., Difference between TCP and UDP'),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onSubmitted: (val) {
+                      if (val.trim().isNotEmpty) {
+                        closeDialog(ctx, val.trim());
+                      }
+                    },
+                  ),
+                ],
               ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(null),
-              child: Text(_t('إلغاء', 'Cancel')),
-            ),
-            FilledButton.icon(
-              onPressed: ctrl.text.trim().isEmpty
-                  ? null
-                  : () => Navigator.of(ctx).pop(ctrl.text.trim()),
-              icon: const Icon(Icons.movie_creation_outlined, size: 18),
-              label: Text(_t('توليد', 'Generate')),
-            ),
-          ],
-        );
+              actions: [
+                TextButton(
+                  onPressed: () => closeDialog(ctx, null),
+                  child: Text(_t('إلغاء', 'Cancel')),
+                ),
+                FilledButton.icon(
+                  onPressed: canGenerate ? () => closeDialog(ctx, ctrl.text.trim()) : null,
+                  icon: const Icon(Icons.movie_creation_outlined, size: 18),
+                  label: Text(_t('توليد', 'Generate')),
+                ),
+              ],
+            );
           },
         );
       },
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      ctrl.dispose();
+    Future.delayed(const Duration(milliseconds: 600), () {
+      try {
+        ctrl.dispose();
+      } catch (_) {}
     });
     if (topic == null || topic.trim().isEmpty || !mounted) return;
     final cleanTopic = topic.trim();
