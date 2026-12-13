@@ -130,30 +130,31 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
 
     if lang_norm == "ar":
         lang_instruction = (
-            "Write rich, clear Arabic explanations mixed naturally with technical English terms and their Arabic translations "
-            "(for example: Transmission Control Protocol (بروتوكول التحكم بالنقل - TCP), User Datagram Protocol (بروتوكول مخطط بيانات المستخدم - UDP), "
-            "Connection-Oriented (موجه بالاتصال), Connectionless (غير موجه بالاتصال), Packet (حزمة), Segment (مقطع), Congestion Control (التحكم بالازدحام)). "
-            "Never output English-only narration when the request contains Arabic."
+            "Write the explanation primarily in clear, natural Arabic for an Arabic-speaking Computer Networks student. "
+            "Whenever you use a technical English term (such as TCP, UDP, Segment, Datagram, Packet, Port, Handshake, Reliability, Latency, Flow Control, Congestion Control), "
+            "write the English term alongside a clear Arabic translation/explanation in the same sentence so both Arabic and English technical terms are understood. "
+            "Keep full sentences in Arabic rather than long English-only paragraphs."
         )
     else:
         lang_instruction = (
-            "Write clear, detailed English explanations with accurate networking terminology and worked examples."
+            "Write the entire explanation and narration in clear, thorough English suitable for a Computer Networks (NES 312) student."
         )
 
     prompt = (
-        f"You are an expert Computer Networks (NES 312) instructor creating a detailed, thorough educational video.\n"
-        f"Topic / Request: {topic}\n\n"
-        f"Instructions:\n"
-        f"1. Explain thoroughly from Step 0 (foundations, definitions, and context) through detailed steps and concrete examples up to Step 100 (complete synthesis and comparison).\n"
-        f"2. Do NOT write superficial or overly short summaries. Explain how mechanisms work, why they differ, and give concrete real-world examples (such as file transfer/web browsing vs. live streaming/gaming/DNS when comparing TCP and UDP).\n"
-        f"3. Language rule: {lang_instruction}\n"
-        f"4. Produce 6 structured slides so each slide covers a clear stage with rich bullet points and a thorough, natural spoken narration (4-6 clear sentences per slide).\n"
-        f"5. Ground in NES 312 course context when available and complete standard networking concepts accurately.\n\n"
-        f"Return strictly valid JSON (no markdown fences) as a list of 6 objects, each with:\n"
-        f'  - "title": clear slide title\n'
-        f'  - "bullets": list of 3 to 4 informative bullet points with key terms and concrete details\n'
-        f'  - "narration": thorough spoken script for this slide (4-6 sentences)\n\n'
-        f"Course Context:\n{context[:6000] if context else 'Standard NES 312 Computer Networks concepts.'}"
+        f"You are an expert Computer Networks (NES 312) professor recording a comprehensive, well-paced educational video.\n"
+        f"Topic requested by student: {topic}\n\n"
+        f"Target pacing & depth:\n"
+        f"- Total spoken duration should naturally be around 3 to 5 minutes when narrated at a calm, clear educational pace.\n"
+        f"- Start at Step 0 (foundations, problem motivation, core definitions) and progress systematically through detailed mechanics, worked examples, and edge cases up to Step 100 (full summary and review).\n"
+        f"- Explain clearly even for a student who studied the topic earlier and needs a thorough refresher without skipping steps.\n"
+        f"- Language rule: {lang_instruction}\n"
+        f"- Produce exactly 8 structured slides. Each slide must have 3-4 clear, substantive bullet points and a thorough narration of 5-7 sentences.\n"
+        f"- Use the course material context below as primary reference and complete standard NES 312 networking details accurately.\n\n"
+        f"Return strictly valid JSON (no markdown fences) as a JSON list of 8 objects, each with:\n"
+        f'  - "title": clear slide title with step label\n'
+        f'  - "bullets": list of 3 to 4 informative bullet points\n'
+        f'  - "narration": thorough spoken explanation (5-7 sentences)\n\n'
+        f"Course Material Context:\n{context[:6500] if context else 'Standard NES 312 Computer Networks curriculum.'}"
     )
 
     if gemini_key and genai is not None:
@@ -167,14 +168,14 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
             parsed = json.loads(raw)
             if isinstance(parsed, list) and parsed:
                 cleaned_slides = []
-                for item in parsed[:6]:
+                for item in parsed[:8]:
                     if not isinstance(item, dict):
                         continue
                     title = str(item.get("title") or topic).strip()
                     bullets = [str(b).strip() for b in (item.get("bullets") or []) if str(b).strip()][:4]
                     narration = str(item.get("narration") or " ".join(bullets) or title).strip()
                     cleaned_slides.append({"title": title, "bullets": bullets, "narration": narration})
-                if cleaned_slides:
+                if len(cleaned_slides) >= 5:
                     return cleaned_slides
         except Exception:
             pass
@@ -182,143 +183,200 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
     if lang_norm == "ar":
         return [
             {
-                "title": f"الخطوة 0 — مدخل تفصيلي إلى: {topic}",
+                "title": f"الخطوة 0 — مدخل شامل ومفاهيم البداية: {topic}",
                 "bullets": [
-                    "طبقة النقل (Transport Layer) ودورها بين التطبيقات والشبكة",
-                    "المصطلحات الأساسية: Packet (حزمة)، Segment (مقطع)، Port (منفذ)",
-                    "لماذا نحتاج إلى فهم آلية عمل البروتوكولات بدقة؟",
+                    "موقع الموضوع في طبقة النقل (Transport Layer) ودوره في الشبكات",
+                    "المفاهيم المحورية: Port (المنفذ)، Segment (المقطع)، Datagram (مخطط البيانات)",
+                    "لماذا نحتاج إلى مقارنة دقيقة بين البروتوكولات؟",
                 ],
                 "narration": (
-                    f"نبدأ من الخطوة صفر لشرح موضوع {topic} بالتفصيل داخل مادة شبكات الحاسوب (Computer Networks). "
-                    "في طبقة النقل (Transport Layer)، تتواصل التطبيقات عبر المنافذ (Ports) وتُقسّم البيانات إلى مقاطع (Segments) أو حزم (Packets). "
-                    "فهم الأساس النظري والمصطلحات التقنية مثل Reliability (الموثوقية) و Latency (زمن التأخير) هو حجر الأساس قبل المقارنة العملية."
+                    f"أهلاً بكم في هذا الشرح التفصيلي لموضوع {topic} ضمن مادة شبكات الحاسوب (Computer Networks). "
+                    "نبدأ من الخطوة صفر لفهم الإطار العام وكيف تتواصل التطبيقات عبر الشبكة باستخدام المنافذ (Ports). "
+                    "عندما يرسل تطبيق بياناته، تمر عبر طبقة النقل (Transport Layer) التي تقسمها أو تغلفها حسب البروتوكول المستخدم. "
+                    "فهم هذه الأساسيات يساعد الطالب الذي يراجع المادة على استرجاع الصورة الكاملة بوضوح وثقة. "
+                    "سننتقل خطوة بخطوة من التعريفات الأولية إلى التطبيقات العملية والمقارنة الشاملة."
                 ),
             },
             {
-                "title": "الخطوة 20 — بروتوكول TCP وآلية عمله",
+                "title": "الخطوة 15 — بروتوكول TCP: المفهوم وبناء الاتصال",
                 "bullets": [
                     "TCP: Transmission Control Protocol (بروتوكول التحكم بالنقل)",
                     "موجه بالاتصال (Connection-Oriented) عبر Three-Way Handshake",
-                    "يضمن وصول البيانات كاملة وبالترتيب الصحيح مع إعادة الإرسال",
+                    "إقامة جلسة واضحة بين المرسل والمستقبل قبل نقل البيانات",
                 ],
                 "narration": (
-                    "ننتقل إلى بروتوكول TCP وهو اختصار Transmission Control Protocol (بروتوكول التحكم بالنقل). "
-                    "يُعد TCP بروتوكولاً موجهاً بالاتصال (Connection-Oriented) لأنه ينشئ جلسة اتصال أولاً قبل إرسال البيانات. "
-                    "يوفر TCP ضماناً كاملاً لوصول المقاطع (Segments) دون فقدان أو تبديل ترتيب، كما يتحكم بالازدحام (Congestion Control) وتدفق البيانات (Flow Control)."
+                    "في الخطوة الخامسة عشرة نتناول بروتوكول TCP وهو اختصار Transmission Control Protocol (بروتوكول التحكم بالنقل). "
+                    "يُعد TCP بروتوكولاً موجهاً بالاتصال (Connection-Oriented) مما يعني أنه ينشئ اتصالاً منطقياً أولاً قبل إرسال البيانات الفعلية. "
+                    "تتم هذه الخطوة عبر المصافحة الثلاثية (Three-Way Handshake) للتأكد من جاهزية الطرفين وتحديد أرقام التسلسل الأولية. "
+                    "بهذا الأسلوب يضمن TCP أن القناة مهيأة ومستقرة قبل تدفق البيانات المهمة."
                 ),
             },
             {
-                "title": "الخطوة 40 — بروتوكول UDP وآلية عمله",
+                "title": "الخطوة 30 — الموثوقية والترتيب والتحكم في TCP",
+                "bullets": [
+                    "تأكيد الاستلام (ACK) وإعادة إرسال المقاطع المفقودة (Retransmission)",
+                    "الحفاظ على ترتيب المقاطع (Ordering) وإعادة تجميعها بدقة",
+                    "التحكم بالتدفق (Flow Control) والازدحام (Congestion Control)",
+                ],
+                "narration": (
+                    "ننتقل إلى الخطوة الثلاثين لنفهم سر قوة TCP في ضمان جودة النقل. "
+                    "كل مقطع (Segment) يرسله TCP يرتبط برقم تسلسل (Sequence Number) وينتظر إقرار استلام (Acknowledgment - ACK) من المستقبل. "
+                    "إذا فُقد مقطع أو تأخر إقراره، يقوم TCP بإعادة إرساله تلقائياً حتى تصل البيانات كاملة وبالترتيب الصحيح تماماً. "
+                    "كما يضبط TCP سرعة الإرسال عبر التحكم بالتدفق (Flow Control) والتحكم بالازدحام (Congestion Control) لحماية الشبكة من الإغراق."
+                ),
+            },
+            {
+                "title": "الخطوة 45 — بروتوكول UDP: السرعة والبساطة",
                 "bullets": [
                     "UDP: User Datagram Protocol (بروتوكول مخطط بيانات المستخدم)",
-                    "غير موجه بالاتصال (Connectionless) وسريع جداً بأقل Header",
-                    "لا يضمن الوصول أو الترتيب لكنه يقلل التأخير (Low Latency)",
+                    "غير موجه بالاتصال (Connectionless) دون مصافحة أو انتظار اتصال",
+                    "ترويسة صغيرة (Small Header) وزمن تأخير منخفض جداً (Low Latency)",
                 ],
                 "narration": (
-                    "أما بروتوكول UDP فهو اختصار User Datagram Protocol (بروتوكول مخطط بيانات المستخدم). "
-                    "يعمل UDP بنمط غير موجه بالاتصال (Connectionless) حيث يرسل البيانات مباشرة دون انتظار تأكيد استلام أو إنشاء اتصال مسبق. "
-                    "بفضل ترويسة (Header) أصغر وعدم انتظار إعادة الإرسال، يتميز UDP بسرعة عالية وزمن تأخير (Latency) منخفض جداً."
+                    "في الخطوة الخامسة والأربعين ندرس بروتوكول UDP وهو اختصار User Datagram Protocol (بروتوكول مخطط بيانات المستخدم). "
+                    "على عكس TCP، يعمل UDP بنمط غير موجه بالاتصال (Connectionless) حيث يرسل رسائل مستقلة تُسمى Datagrams مباشرة إلى الوجهة. "
+                    "لا ينتظر UDP إنشاء اتصال مسبق ولا يتابع إعادة إرسال الحزم المفقودة ولا يرتبها إذا وصلت متأخرة. "
+                    "هذه البساطة تقلل حجم الترويسة (Header Overhead) وتجعل نقل البيانات سريعاً جداً مع زمن تأخير (Latency) منخفض."
                 ),
             },
             {
-                "title": "الخطوة 65 — مقارنة جوهرية بين TCP و UDP",
+                "title": "الخطوة 60 — الفروق الجوهرية بين TCP و UDP",
                 "bullets": [
-                    "الموثوقية والترتيب: مضمون في TCP مقابل غير مضمون في UDP",
-                    "السرعة والتأخير: أبطأ نسبياً في TCP مقابل أسرع بكثير في UDP",
-                    "حجم الترويسة (Header Overhead): أكبر في TCP وأخف في UDP",
+                    "الاتصال والموثوقية: موجه بالاتصال وموثوق في TCP مقابل غير موجه وبلا ضمان في UDP",
+                    "الترتيب والتحكم بالازدحام: موجودان في TCP وغير موجودين في UDP",
+                    "السرعة والتكلفة: TCP أدق وأثقل نسبياً، بينما UDP أسرع وأخف",
                 ],
                 "narration": (
-                    "عند مقارنة TCP مقابل UDP نجد مفاضلة واضحة بين الموثوقية (Reliability) والسرعة (Speed). "
-                    "بروتوكول TCP يتحقق من الاستلام ويعيد إرسال المفقود ويحافظ على ترتيب البيانات، بينما يكتفي UDP بفحص سلامة أساسي (Checksum) دون تأكيد وصول. "
-                    "لذلك يكون TCP أنسب للبيانات الحساسة التي لا تقبل النقص، بينما يكون UDP أنسب للبيانات الحساسة للوقت."
+                    "في الخطوة الستين نضع TCP و UDP وجهاً لوجه لنقارن بينهما بوضوح. "
+                    "الفرق الأول هو الاتصال والموثوقية (Reliability): TCP يضمن التسليم والترتيب، بينما UDP يرسل بأقصى سرعة دون ضمان وصول. "
+                    "الفرق الثاني هو التحكم بالازدحام (Congestion Control) وإعادة الإرسال المتوفرة في TCP والغائبة في UDP. "
+                    "الفرق الثالث يظهر في السرعة وزمن التأخير (Latency) حيث يتفوق UDP في سرعة الإرسال الأولي وتقليل التأخير."
                 ),
             },
             {
-                "title": "الخطوة 85 — أمثلة عملية وتطبيقات واقعية",
+                "title": "الخطوة 75 — أمثلة تطبيقية متى نختار TCP ومتى نختار UDP؟",
                 "bullets": [
-                    "أمثلة TCP: تصفح الويب (HTTP/HTTPS)، نقل الملفات (FTP)، البريد (SMTP)",
-                    "أمثلة UDP: البث المباشر (Live Streaming)، الألعاب التفاعلية، DNS و VoIP",
-                    "في البث المباشر، فوات إطار بسيط أفضل من توقف الفيديو بالكامل",
+                    "تطبيقات TCP: تصفح الويب (HTTP/HTTPS)، نقل الملفات (FTP)، البريد الإلكتروني",
+                    "تطبيقات UDP: البث المباشر (Streaming)، الألعاب التفاعلية، DNS و VoIP",
+                    "مثال عملي: تحميل ملف مضغوط مقابل مكالمة صوتية فورية",
                 ],
                 "narration": (
-                    "لنأخذ أمثلة تطبيقية واضحة: عند تحميل ملف أو فتح صفحة ويب أو إرسال بريد إلكتروني نحتاج TCP حتى لا ينقص أي بايت من الملف. "
-                    "أما في مكالمات الصوت والفيديو المباشرة أو الألعاب التفاعلية أو استعلامات DNS، فإن تأخر الحزم أخطر من فقدان حزمة صغيرة، وهنا يتفوق UDP. "
-                    "بهذا يتضح كيف يخدم كل بروتوكول سيناريو مختلفاً في الشبكات."
+                    "نصل إلى الخطوة الخامسة والسبعين مع أمثلة واقعية تقرب الفكرة للطالب. "
+                    "إذا كنت تحمل ملفاً برمجياً أو تفتح صفحة ويب أو ترسل بريداً إلكترونياً، فإن فقدان بايت واحد قد يفسد الملف، ولذلك نستخدم TCP. "
+                    "أما في البث المباشر أو الألعاب التفاعلية أو المكالمات الصوتية (VoIP) واستعلامات DNS، فإن تأخر الحزم يفسد التجربة اللحظية، ولذلك نستخدم UDP. "
+                    "ففي المكالمة الصوتية، تجاوز حزمة متأخرة أفضل بكثير من توقف الصوت لثوانٍ بانتظار إعادة إرسالها."
                 ),
             },
             {
-                "title": "الخطوة 100 — الخلاصة الشاملة للمراجعة",
+                "title": "الخطوة 90 — أخطاء شائعة ونقاط انتباه للطالب",
                 "bullets": [
-                    "TCP = موثوقية + ترتيب + تحكم بالازدحام (Connection-Oriented)",
-                    "UDP = سرعة + زمن تأخير منخفض + بساطة (Connectionless)",
-                    "اختيار البروتوكول يعتمد على طبيعة التطبيق ومتطلباته",
+                    "UDP ليس بالضرورة خطأً؛ هو الخيار الأمثل للتطبيقات الفورية",
+                    "TCP لا يعني انعدام التأخير؛ فالموثوقية وإعادة الإرسال لها كلفة زمنية",
+                    "الانتباه إلى طبيعة البيانات: دقة كاملة أم استجابة سريعة",
                 ],
                 "narration": (
-                    "وصلنا إلى الخطوة مئة والختام: باختصار، TCP يركز على الموثوقية (Reliability) والترتيب وضمان وصول البيانات، بينما UDP يركز على السرعة وتقليل التأخير (Low Latency). "
-                    "تذكر دائماً أن اختيار البروتوكول الصحيح يعتمد على طبيعة التطبيق: دقة البيانات أم سرعة الاستجابة الفورية."
+                    "في الخطوة التسعين نستعرض أبرز المفاهيم الخاطئة التي يقع فيها الطلاب أثناء المراجعة أو الامتحان. "
+                    "البعض يظن أن UDP ضعيف أو غير مفيد لأنه لا يعيد الإرسال، والحقيقة أنه مصمم خصيصاً للسرعة والزمن الحقيقي (Real-Time). "
+                    "والبعض يظن أن TCP مثالي في كل الحالات، بينما قد يسبب تأخيراً غير مرغوب في التطبيقات التفاعلية الفورية. "
+                    "دائماً اربط اختيار البروتوكول بطبيعة البيانات ومتطلبات التطبيق."
+                ),
+            },
+            {
+                "title": "الخطوة 100 — الخلاصة النهائية والمراجعة السريعة",
+                "bullets": [
+                    "TCP: Connection-Oriented، موثوق، مرتب، يتحكم بالازدحام",
+                    "UDP: Connectionless، سريع، خفيف، منخفض التأخير (Low Latency)",
+                    "القاعدة الذهبية: الموثوقية والترتيب مع TCP، والسرعة الفورية مع UDP",
+                ],
+                "narration": (
+                    "وصلنا إلى الخطوة مئة والختام الشامل لموضوعنا. "
+                    "باختصار شديد: TCP يركز على الموثوقية (Reliability)، ترتيب البيانات، والتحكم بالازدحام، بينما يركز UDP على السرعة وخفة الترويسة وتقليل التأخير (Low Latency). "
+                    "بهذا تكون قد راجعت الفكرة من الخطوة صفر حتى الخطوة مئة بأسلوب واضح ومترابط يخدمك في الدراسة والامتحانات."
                 ),
             },
         ]
 
     return [
         {
-            "title": f"Step 0 — Comprehensive Introduction: {topic}",
+            "title": f"Step 0 — Foundations & Context: {topic}",
             "bullets": [
-                "Transport layer role between applications and network layer",
-                "Core concepts: Segments, Datagrams, Ports, Reliability, Latency",
-                "Why understanding protocol trade-offs matters in NES 312",
+                "Transport layer role between applications and network delivery",
+                "Key terms: Ports, Segments, Datagrams, Reliability, Latency",
+                "Structured progression from Step 0 to Step 100",
             ],
             "narration": (
-                f"Starting at step zero for {topic}, we examine how transport layer protocols deliver data between applications. "
-                "We will cover definitions, core mechanisms, key differences, and real-world examples step by step."
+                f"Welcome to this detailed walkthrough of {topic} for Computer Networks. "
+                "We start at Step 0 to establish the transport layer context, ports, and core protocol goals. "
+                "Even if you have studied this before and need a clear refresher, each step builds systematically on the previous one. "
+                "Let us examine how protocols handle data delivery and trade-offs across real scenarios."
             ),
         },
         {
-            "title": "Step 25 — TCP Mechanics & Reliability",
+            "title": "Step 20 — TCP Connection & Reliability",
             "bullets": [
-                "Transmission Control Protocol (TCP): connection-oriented",
-                "Uses handshake, acknowledgments, sequencing, and congestion control",
-                "Ensures complete, ordered delivery of bytes",
+                "Transmission Control Protocol (TCP) is connection-oriented",
+                "Three-way handshake establishes state before data transfer",
+                "Acknowledgments, sequence numbers, and retransmissions ensure delivery",
             ],
             "narration": (
-                "TCP establishes a connection before transmitting data and guarantees reliable, ordered delivery. "
-                "It handles lost segments via retransmissions and regulates traffic using flow and congestion control."
+                "At Step 20, we examine TCP, the Transmission Control Protocol. "
+                "TCP is connection-oriented and uses a handshake to establish a session before sending application data. "
+                "Sequence numbers and acknowledgments allow TCP to detect missing segments and retransmit them reliably. "
+                "Data is delivered to the receiving application in exact order without gaps."
             ),
         },
         {
-            "title": "Step 50 — UDP Mechanics & Low Overhead",
+            "title": "Step 40 — TCP Flow & Congestion Control",
             "bullets": [
-                "User Datagram Protocol (UDP): connectionless datagrams",
-                "Minimal header overhead with no connection setup or retransmission",
-                "Prioritizes speed and low latency over delivery guarantees",
+                "Flow control prevents overwhelming a slower receiver",
+                "Congestion control adapts sending rate to network capacity",
+                "Protects links from packet drops and severe congestion",
             ],
             "narration": (
-                "UDP sends independent datagrams without setting up a connection or guaranteeing delivery order. "
-                "Its lightweight header and lack of retransmission overhead make it fast and low-latency."
+                "At Step 40, we look at how TCP regulates traffic over time. "
+                "Flow control ensures the sender does not overflow the receiver buffer. "
+                "Congestion control senses network congestion and adjusts transmission rates smoothly. "
+                "Together, these mechanisms keep TCP reliable under changing network conditions."
             ),
         },
         {
-            "title": "Step 75 — Side-by-Side Comparison & Examples",
+            "title": "Step 60 — UDP Connectionless Design",
             "bullets": [
-                "TCP use cases: HTTP/HTTPS web traffic, FTP file transfer, email",
-                "UDP use cases: live video/audio streaming, online gaming, DNS",
-                "Trade-off: guaranteed completeness vs. real-time responsiveness",
+                "User Datagram Protocol (UDP) is connectionless",
+                "Sends independent datagrams with minimal header overhead",
+                "No handshake, no guaranteed order, and no retransmission",
             ],
             "narration": (
-                "File transfers and web pages rely on TCP so every byte arrives intact and in order. "
-                "Real-time media, gaming, and DNS favor UDP where low delay is more important than retransmitting old packets."
+                "At Step 60, we turn to UDP, the User Datagram Protocol. "
+                "UDP is connectionless, meaning datagrams are sent directly without setting up a connection first. "
+                "It does not guarantee delivery, ordering, or retransmission of lost datagrams. "
+                "Because its header is compact and overhead is minimal, UDP achieves high speed and low latency."
             ),
         },
         {
-            "title": "Step 100 — Complete Summary & Takeaway",
+            "title": "Step 80 — Practical Comparison & Real-World Examples",
             "bullets": [
-                "TCP = reliable, ordered, connection-oriented transport",
-                "UDP = fast, lightweight, connectionless transport",
-                "Match protocol choice to application requirements",
+                "TCP examples: HTTP/HTTPS web browsing, FTP file transfers, email",
+                "UDP examples: live video/audio streaming, gaming, DNS, VoIP",
+                "Reliability and ordering vs. speed and low latency",
             ],
             "narration": (
-                "At step one hundred, remember that TCP prioritizes reliability and ordering while UDP prioritizes speed and low latency. "
-                "Choosing between them depends directly on what the application needs most."
+                "At Step 80, we compare TCP and UDP through concrete examples. "
+                "Web pages, file downloads, and email require TCP because missing bytes corrupt the result. "
+                "Live streaming, online games, voice calls, and DNS favor UDP because low delay matters more than retransmitting old packets."
+            ),
+        },
+        {
+            "title": "Step 100 — Complete Summary & Key Takeaways",
+            "bullets": [
+                "TCP: connection-oriented, reliable, ordered, congestion-aware",
+                "UDP: connectionless, fast, lightweight, low-latency",
+                "Choose the protocol that fits the application requirement",
+            ],
+            "narration": (
+                "At Step 100, we wrap up the core takeaway. "
+                "TCP prioritizes reliability, ordering, and congestion control, while UDP prioritizes speed and low latency. "
+                "Matching the protocol to the workload ensures both accuracy and responsiveness in computer networks."
             ),
         },
     ]
@@ -339,8 +397,14 @@ def _load_font(size: int, bold: bool = False):
 
 
 def _shape_arabic_if_needed(text: str) -> str:
-    return text
-
+    if not text or not any("\u0600" <= ch <= "\u06FF" for ch in text):
+        return text
+    try:
+        import arabic_reshaper  # type: ignore
+        from bidi.algorithm import get_display  # type: ignore
+        return get_display(arabic_reshaper.reshape(text))
+    except Exception:
+        return text
 
 def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font: Any, max_w: int) -> List[str]:
     words = text.split()
@@ -370,45 +434,45 @@ def _render_slide(
     total: int,
 ) -> None:
     w, h = 1280, 720
-    img = Image.new("RGB", (w, h), (13, 19, 33))
+    img = Image.new("RGB", (w, h), (15, 23, 42))
     draw = ImageDraw.Draw(img)
 
-    # Top accent bar & clean dark card
-    draw.rectangle([0, 0, w, 8], fill=(16, 185, 129))
-    draw.rounded_rectangle([36, 28, w - 36, h - 28], radius=20, fill=(20, 29, 48), outline=(51, 65, 85), width=2)
+    draw.rectangle([0, 0, w, 10], fill=(16, 185, 129))
+    draw.rounded_rectangle([32, 24, w - 32, h - 24], radius=18, fill=(24, 35, 56), outline=(71, 85, 105), width=2)
 
     hdr_font = _load_font(20, bold=True)
     title_font = _load_font(34, bold=True)
     bullet_font = _load_font(24, bold=False)
     cap_font = _load_font(19, bold=False)
 
-    draw.text((70, 52), f"net.AI  •  {topic}", fill=(52, 211, 153), font=hdr_font)
-    draw.rounded_rectangle([w - 155, 46, w - 68, 82], radius=10, fill=(30, 41, 59), outline=(71, 85, 105), width=1)
-    draw.text((w - 135, 53), f"{idx} / {total}", fill=(226, 232, 240), font=hdr_font)
+    top_label = _shape_arabic_if_needed(f"net.AI  •  {topic}")
+    draw.text((64, 46), top_label, fill=(52, 211, 153), font=hdr_font)
+    draw.rounded_rectangle([w - 150, 40, w - 60, 76], radius=10, fill=(30, 41, 59), outline=(100, 116, 139), width=1)
+    draw.text((w - 130, 47), f"{idx} / {total}", fill=(248, 250, 252), font=hdr_font)
 
-    y = 100
-    for line in _wrap_lines(draw, title, title_font, w - 150)[:2]:
-        draw.text((70, y), line, fill=(248, 250, 252), font=title_font)
+    y = 92
+    for line in _wrap_lines(draw, _shape_arabic_if_needed(title), title_font, w - 140)[:2]:
+        draw.text((64, y), line, fill=(248, 250, 252), font=title_font)
         y += 42
 
     y += 8
-    draw.line([(70, y), (w - 70, y)], fill=(51, 65, 85), width=2)
-    y += 20
+    draw.line([(64, y), (w - 64, y)], fill=(71, 85, 105), width=2)
+    y += 18
 
     for b in bullets[:4]:
-        for line in _wrap_lines(draw, f"▸  {b}", bullet_font, w - 165):
+        shaped_b = _shape_arabic_if_needed(f"•  {b}")
+        for line in _wrap_lines(draw, shaped_b, bullet_font, w - 155):
             if y > h - 195:
                 break
-            draw.text((82, y), line, fill=(226, 232, 240), font=bullet_font)
-            y += 34
+            draw.text((76, y), line, fill=(226, 232, 240), font=bullet_font)
+            y += 33
         y += 8
 
-    # Bottom narration box
-    draw.rounded_rectangle([70, h - 165, w - 70, h - 54], radius=14, fill=(15, 23, 42), outline=(16, 185, 129), width=1)
-    cap_y = h - 150
-    for line in _wrap_lines(draw, narration, cap_font, w - 175)[:3]:
-        draw.text((88, cap_y), line, fill=(203, 213, 225), font=cap_font)
-        cap_y += 27
+    draw.rounded_rectangle([64, h - 168, w - 64, h - 48], radius=14, fill=(15, 23, 42), outline=(52, 211, 153), width=1)
+    cap_y = h - 154
+    for line in _wrap_lines(draw, _shape_arabic_if_needed(narration), cap_font, w - 165)[:3]:
+        draw.text((82, cap_y), line, fill=(203, 213, 225), font=cap_font)
+        cap_y += 28
 
     img.save(out_png, format="PNG")
 
@@ -546,7 +610,7 @@ async def generate_topic_video(topic: str, lang: str = "ar") -> dict[str, Any]:
 
             _render_slide(png_path, topic_clean, title, bullets, narration, i, len(slides))
             await _synth_narration_to_mp3(narration, mp3_path, lang_norm, tmp_path)
-            dur = _probe_duration(mp3_path) + 0.35
+            dur = max(18.0, _probe_duration(mp3_path) + 0.6)
 
             subprocess.run(
                 [

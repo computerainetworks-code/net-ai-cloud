@@ -2375,7 +2375,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     final localPath = (item['local_path'] ?? '').trim();
     final remoteUrl = (item['url'] ?? '').trim();
     String target = remoteUrl;
-    if (localPath.isNotEmpty && await File(localPath).exists()) {
+    if (localPath.isNotEmpty && await File(localPath).exists() && await File(localPath).length() > 200000) {
       target = localPath;
     } else if (remoteUrl.isNotEmpty) {
       try {
