@@ -285,6 +285,7 @@ from pydantic import BaseModel
 from fastapi.responses import JSONResponse
 import re as _re
 import anyio as _anyio
+from educational_video_service import InvalidTopicError, generate_topic_video
 
 class _QuizInput(BaseModel):
     chapters: Optional[List[Any]] = None
@@ -406,7 +407,6 @@ async def generate_video_endpoint(req: GenerateVideoRequest):
     if not topic:
         raise HTTPException(status_code=400, detail="Topic is required.")
     try:
-        from educational_video_service import InvalidTopicError, generate_topic_video
         result = await generate_topic_video(topic=topic, lang=req.lang or "ar")
         return result
     except InvalidTopicError:
