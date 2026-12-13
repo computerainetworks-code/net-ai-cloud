@@ -1,3 +1,4 @@
+from __future__ import annotations
 
 async def _synthesize_narration_audio(text: str, out_mp3: Path, voice: str = "ar-SA-HamedNeural") -> None:
     try:
@@ -12,7 +13,6 @@ async def _synthesize_narration_audio(text: str, out_mp3: Path, voice: str = "ar
     lang = "ar" if any("\u0600" <= ch <= "\u06ff" for ch in text) else "en"
     gTTS(text=text, lang=lang).save(str(out_mp3))
 
-from __future__ import annotations
 
 import asyncio
 import json
@@ -91,22 +91,40 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
     gemini_key = _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY")
     model_name = _env("GEMINI_MODEL") or "gemini-2.5-flash"
 
+    if lang_norm == "ar":
+        lang_instruction = (
+            "Write explanations in clear, natural Arabic. "
+            "Whenever you mention technical networking or computing terms (such as Packet, Frame, Subnet Mask, Routing, Congestion Window, Throughput, RTT, etc.), "
+            "provide the English term along with its Arabic translation (for example: Packet (حزمة), Subnet Mask (قناع الشبكة الفرعية)), "
+            "unless the user explicitly asks for a different language or style."
+        )
+    else:
+        lang_instruction = (
+            "Write the video script and narration in clear English, "
+            "unless the user explicitly requests another language or format."
+        )
+
     prompt = (
-        f"You are an educational assistant for Computer Networks (NES 312).\n"
-        f"Create a concise 4-slide educational video script about: {topic}\n"
-        f"Target language: {'Arabic (clear educational Arabic with technical English terms)' if lang_norm == 'ar' else 'English'}.\n"
-        f"STRICT RULE: Rely ONLY on the provided course slide context below. Do NOT invent outside facts not supported by the context.\n"
-        f"Return strictly valid JSON (no markdown fences) as a list of 4 objects, each with:\n"
-        f'  - "title": short slide title\n'
-        f'  - "bullets": list of 2 to 3 short key points (max 10 words each)\n'
-        f'  - "narration": clear spoken explanation (2-3 sentences)\n\n'
-        f"Course Slide Context:\n{context[:6000] if context else 'No extra chunks returned; stay strictly within standard NES 312 slide concepts for this topic without fabricating external details.'}"
+        f"You are an expert educational video scriptwriter for Computer Networks (NES 312).\n"
+        f"Your output will be used to generate a structured educational video with slides and voice narration for the request:\n{topic}\n\n"
+        f"Dynamic Video Script Rules:\n"
+        f"1. Step 0 to Step 100 completeness: If the request involves a problem, calculation, protocol flow, or worked example, walk through every single step from Step 0 (givens, definitions, and setup) to Step 100 (final result and verification) without skipping steps or leaving gaps.\n"
+        f"2. Examples & clarity: Include clear worked examples and concrete values whenever helpful so a student can follow and solve independently.\n"
+        f"3. Respect explicit user instructions: If the user explicitly asks for a specific format, depth, or language in their prompt, follow that explicit instruction faithfully.\n"
+        f"4. Language rule: {lang_instruction}\n"
+        f"5. Slide structure: Produce 4 to 6 well-paced slides tailored to the topic's complexity so each slide is clean, readable, and easy to narrate.\n"
+        f"6. Course context grounding: Use the course context below as primary reference and complete standard NES 312 networking concepts clearly where needed for a complete step-by-step explanation.\n\n"
+        f"Return strictly valid JSON (no markdown fences) as a JSON list of slide objects, each with:\n"
+        f'  - "title": clear slide title\n'
+        f'  - "bullets": list of 2 to 4 concise, well-formatted slide points or steps\n'
+        f'  - "narration": clear, smooth spoken narration script for this slide (3-5 sentences, complete and self-contained)\n\n'
+        f"Course Slide Context:\n{context[:6000] if context else 'Standard NES 312 Computer Networks concepts.'}"
     )
 
     if gemini_key and genai is not None:
         try:
             client = genai.Client(api_key=gemini_key)
-            cfg = genai_types.GenerateContentConfig(temperature=0.2) if genai_types else None
+            cfg = genai_types.GenerateContentConfig(temperature=0.35) if genai_types else None
             resp = client.models.generate_content(model=model_name, contents=prompt, config=cfg)
             raw = (resp.text or "").strip()
             raw = re.sub(r"^```(?:json)?\s*", "", raw)
@@ -114,11 +132,11 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
             parsed = json.loads(raw)
             if isinstance(parsed, list) and parsed:
                 cleaned_slides = []
-                for item in parsed[:5]:
+                for item in parsed[:6]:
                     if not isinstance(item, dict):
                         continue
                     title = str(item.get("title") or topic).strip()
-                    bullets = [str(b).strip() for b in (item.get("bullets") or []) if str(b).strip()][:4]
+                    bullets = [str(b).strip() for b in (item.get("bullets") or []) if str(b).strip()][:5]
                     narration = str(item.get("narration") or " ".join(bullets) or title).strip()
                     cleaned_slides.append({"title": title, "bullets": bullets, "narration": narration})
                 if cleaned_slides:
@@ -129,50 +147,73 @@ def _build_slides_with_gemini(topic: str, lang: str, context: str) -> List[dict[
     if lang_norm == "ar":
         return [
             {
-                "title": f"مقدمة حول: {topic}",
-                "bullets": ["مفهوم أساسي في مادة الشبكات NES 312", "مبني على محتوى السلايدات المعتمدة"],
-                "narration": f"في هذا الفيديو نستعرض شرحاً لموضوع {topic} استناداً إلى محتوى سلايدات مادة الشبكات.",
+                "title": f"الخطوة 0 — مدخل شامل إلى: {topic}",
+                "bullets": [
+                    f"تحديد الهدف والمفاهيم الأساسية ({topic} / Topic Overview)",
+                    "تجهيز المعطيات والمصطلحات قبل البدء بالحل",
+                ],
+                "narration": f"نبدأ من الخطوة صفر لشرح موضوع {topic} بشكل متدرج ومرتب، مع توضيح المفاهيم الأساسية والمصطلحات التقنية المرتبطة به.",
             },
             {
-                "title": "النقاط الجوهرية من السلايدات",
-                "bullets": ["الآلية والمبدأ التشغيلي", "الدور داخل طبقات الشبكة"],
-                "narration": "نركز هنا على المبادئ الأساسية وآلية العمل كما وردت في شرائح المحاضرة.",
+                "title": "الخطوات التفصيلية وآلية العمل",
+                "bullets": [
+                    "تطبيق القواعد والخطوات بالترتيب من البداية للنهاية",
+                    "متابعة كل خطوة دون اختصار أو قفز",
+                ],
+                "narration": "نستعرض الآن خطوات العمل أو الحل خطوة بخطوة بوضوح، بحيث يتمكن الطالب من تتبع كل مرحلة وفهم سببها.",
             },
             {
-                "title": "مقارنة واستخدامات عملية",
-                "bullets": ["متى يُستخدم وكيف يتصرف", "اعتبارات الأداء والموثوقية"],
-                "narration": "توضح هذه الشريحة الفروقات العملية والاعتبارات الأساسية المرتبطة بالموضوع.",
+                "title": "مثال تطبيقي محلول بالكامل",
+                "bullets": [
+                    "عرض مثال عملي خطوة بخطوة مع القيم والنتائج",
+                    "التحقق من صحة النتيجة النهائية",
+                ],
+                "narration": "ننتقل إلى مثال تطبيقي يوضح كيفية تطبيق الخطوات عملياً وصولاً إلى النتيجة النهائية والتحقق منها.",
             },
             {
-                "title": "ملخص سريع للمراجعة",
-                "bullets": ["مراجعة أهم المصطلحات", "الربط مع مسائل وامتحانات NES 312"],
-                "narration": "بهذا نكون قد لخصنا أبرز نقاط الموضوع للمراجعة السريعة من السلايدات.",
+                "title": "الخلاصة ونقاط المراجعة (الخطوة 100)",
+                "bullets": [
+                    "مراجعة النتيجة النهائية وأهم الملاحظات",
+                    "الربط مع مسائل وتمارين مادة الشبكات NES 312",
+                ],
+                "narration": "في ختام الشرح نلخص أهم النقاط والنتائج النهائية لتثبيت الفهم والاستعداد لحل مسائل إضافية.",
             },
         ]
 
     return [
         {
-            "title": f"Overview: {topic}",
-            "bullets": ["Core NES 312 networking concept", "Grounded in lecture slide material"],
-            "narration": f"This short lecture video explains {topic} based on the NES 312 course slides.",
+            "title": f"Step 0 — Overview & Setup: {topic}",
+            "bullets": [
+                f"Define core concepts and problem scope for {topic}",
+                "Identify given parameters and key rules",
+            ],
+            "narration": f"We start at step zero for {topic}, setting up the core definitions, given values, and key rules needed before working through the details.",
         },
         {
-            "title": "Key Concepts from Slides",
-            "bullets": ["Core operation and mechanics", "Role in network communication"],
-            "narration": "Here are the essential concepts and mechanisms covered in the course slides.",
+            "title": "Step-by-Step Procedure & Mechanics",
+            "bullets": [
+                "Follow each step sequentially from start to finish",
+                "Show intermediate calculations and reasoning clearly",
+            ],
+            "narration": "Next, we walk through each step in order without skipping intermediate reasoning, showing how each value or rule is applied.",
         },
         {
-            "title": "Behavior & Practical Trade-offs",
-            "bullets": ["How it operates in practice", "Reliability and performance aspects"],
-            "narration": "This slide highlights key operational behavior and trade-offs from the lecture notes.",
+            "title": "Complete Worked Example",
+            "bullets": [
+                "Apply the full procedure to a concrete example",
+                "Verify the final result step by step",
+            ],
+            "narration": "Here is a complete worked example demonstrating how to carry out every step and verify the final answer.",
         },
         {
-            "title": "Quick Study Summary",
-            "bullets": ["Review core definitions", "Connect to NES 312 problems"],
-            "narration": "This wraps up the key slide points for quick review.",
+            "title": "Step 100 — Summary & Key Takeaways",
+            "bullets": [
+                "Review final result and core principles",
+                "Apply patterns to NES 312 exam problems",
+            ],
+            "narration": "Finally, we summarize the key takeaways and final result so you can solve similar networking problems with confidence.",
         },
     ]
-
 
 def _load_font(size: int, bold: bool = False):
     candidates = [
