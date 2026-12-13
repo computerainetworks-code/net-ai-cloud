@@ -1222,7 +1222,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     if (recorder != null) {
       try {
         final args = recorder == 'arecord'
-            ? ['-q', '-f', 'S16_LE', '-r', '16000', '-c', '1', '-t', 'raw']
+            ? ['-q', '-f', 'bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]', '-r', '16000', '-c', '1', '-t', 'raw']
             : ['--raw', '--format=s16le', '--rate=16000', '--channels=1'];
         final proc = await Process.start(recorder, args);
         _recProcess = proc;
@@ -1804,33 +1804,50 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       } catch (_) {}
     }
 
-    try {
-      await _mkPlayer?.pause();
-      await _mkPlayer?.dispose();
-    } catch (_) {}
+    final oldPlayer = _mkPlayer;
+    _mkPlayer = null;
+    _mkVideoController = null;
+    if (oldPlayer != null) {
+      try {
+        await oldPlayer.pause();
+      } catch (_) {}
+      try {
+        await oldPlayer.dispose();
+      } catch (_) {}
+    }
 
     if (!mounted) return;
     setState(() {
-      _mkPlayer = null;
-      _mkVideoController = null;
       _isPreparingVideo = false;
-      _videoStatusMessage = _t(
-        'تم إيقاف المقطع السابق. اضغط تشغيل لبدء الجزء المختار.',
-        'Previous video stopped. Press Play to start the selected part.',
-      );
     });
   }
 
-
-
-
-
-
-
-
-
-
-
+  Future<String?> _resolveYtDlpExecutable() async {
+    final candidates = <String>[
+      'yt-dlp',
+      '${Directory.current.path}/../../backend/venv/bin/yt-dlp',
+      '${Platform.environment['HOME'] ?? ''}/.local/bin/yt-dlp',
+      '/usr/local/bin/yt-dlp',
+      '/usr/bin/yt-dlp',
+    ];
+    for (final bin in candidates) {
+      if (bin.isEmpty) continue;
+      if (!bin.contains('/')) {
+        try {
+          final check = await Process.run('which', [bin]).timeout(const Duration(seconds: 3));
+          if (check.exitCode == 0) {
+            final found = check.stdout.toString().trim().split('\n').first.trim();
+            if (found.isNotEmpty) return found;
+          }
+        } catch (_) {}
+      } else {
+        try {
+          if (await File(bin).exists()) return bin;
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
 
   Future<void> _playSelectedVideo() async {
     if (_isPreparingVideo) return;
@@ -1867,147 +1884,152 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
 
     await _stopCurrentVideoPlayback();
-    await _ensureLinuxDependenciesOnce();
 
     if (!mounted) return;
     setState(() {
       _isPreparingVideo = true;
       _videoStatusMessage = _t(
-        'جاري جلب رابط البث وتجهيز المحاضرة...',
-        'Fetching stream URL and preparing lecture...',
+        'جاري تجهيز البث بدقة 720p داخل التطبيق...',
+        'Preparing 720p playback inside app...',
       );
     });
 
-    final sw = Stopwatch()..start();
     try {
-      String streamUrl = _streamUrlCache[url] ?? '';
-      if (streamUrl.isEmpty) {
-        final res = await Process.run(
-          'yt-dlp',
-          [
-            '--no-playlist',
-            '--no-warnings',
-            '--socket-timeout',
-            '10',
-            '-f',
-            'b[ext=mp4]/best[ext=mp4]/best[height<=720]/best',
-            '-g',
-            url,
-          ],
-        ).timeout(const Duration(seconds: 45));
+      String mediaTarget = _streamUrlCache[url] ?? '';
+      if (mediaTarget.isEmpty) {
+        final ytdlpBin = await _resolveYtDlpExecutable();
+        if (ytdlpBin != null) {
+          final res = await Process.run(
+            ytdlpBin,
+            [
+              '--no-playlist',
+              '--no-warnings',
+              '--socket-timeout',
+              '8',
+              '-S', 'res:720,tbr',
+            '-f', 'bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]',
+              '-g',
+              url,
+            ],
+          ).timeout(const Duration(seconds: 15));
 
-        if (res.exitCode == 0) {
-          final lines = res.stdout
-              .toString()
-              .split(r'\n')
-              .map((s) => s.trim())
-              .where((s) => s.startsWith('http'))
-              .toList();
-          if (lines.isNotEmpty) {
-            streamUrl = lines.first;
-            _streamUrlCache[url] = streamUrl;
+          if (res.exitCode == 0) {
+            final lines = res.stdout
+                .toString()
+                .split('\n')
+                .map((s) => s.trim())
+                .where((s) => s.startsWith('http'))
+                .toList();
+            if (lines.isNotEmpty) {
+              mediaTarget = lines.first;
+              final audioPart = lines.length > 1 ? lines[1] : '';
+              _streamUrlCache[url] = audioPart.isNotEmpty ? '$mediaTarget\n$audioPart' : mediaTarget;
+            }
           }
-        } else {
-          debugPrint('yt-dlp exit ${res.exitCode} | stdout=${res.stdout} | stderr=${res.stderr}');
         }
       }
 
-      if (streamUrl.isEmpty) {
-        if (!mounted) return;
-        setState(() {
-          _vlcController = null;
-          _isPreparingVideo = false;
-          _videoStatusMessage = _t(
-            'تعذر استخراج رابط البث المباشر (قد يحتاج تحديث yt-dlp أو فتحه خارجياً).',
-            'Could not extract direct stream URL (try updating yt-dlp).',
-          );
-        });
-        return;
+      if (mediaTarget.isEmpty) {
+        mediaTarget = url;
       }
 
-      final ctrl = VlcPlayerController.network(
-        streamUrl,
-        hwAcc: HwAcc.disabled,
-        autoPlay: true,
-        options: VlcPlayerOptions(
-          advanced: VlcAdvancedOptions([
-            VlcAdvancedOptions.networkCaching(1200),
-          ]),
-          extras: [
-            '--http-reconnect',
-            '--no-video-title-show',
-            '--avcodec-threads=2',
-            '--no-drop-late-frames',
-            '--no-skip-frames',
-          ],
+      MediaKit.ensureInitialized();
+      final player = Player();
+      final videoCtrl = VideoController(
+        player,
+        configuration: const VideoControllerConfiguration(
+          enableHardwareAcceleration: false,
         ),
       );
-
-      bool settled = false;
-      void onVlcTick() {
-        if (!mounted || _vlcController != ctrl) return;
-        final val = ctrl.value;
-        if (val.hasError && !settled) {
-          settled = true;
+      try {
+        final np = player.platform as dynamic;
+        await np.setProperty('scale', 'ewa_lanczossharp');
+        await np.setProperty('cscale', 'ewa_lanczossharp');
+        await np.setProperty('dscale', 'mitchell');
+        await np.setProperty('correct-downscaling', 'yes');
+      } catch (_) {}
+      player.stream.error.listen((err) {
+        if (!mounted || _mkPlayer != player) return;
+        setState(() {
+          _videoStatusMessage = _t(
+            'خطأ في مشغل الفيديو: $err',
+            'Player stream error: $err',
+          );
+        });
+      });
+      player.stream.videoParams.listen((params) {
+        if (!mounted || _mkPlayer != player) return;
+        if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
+          debugPrint('ACTUAL_VIDEO_RES: ${params.w}x${params.h}');
           setState(() {
             _videoStatusMessage = _t(
-              'تعذر تشغيل البث داخل VLC: ${val.errorDescription}',
-              'VLC playback error: ${val.errorDescription}',
-            );
-          });
-        } else if (val.isPlaying && !settled) {
-          settled = true;
-          setState(() {
-            _videoStatusMessage = _t(
-              'يعرض الآن داخل التطبيق: $title',
-              'Playing inside app: $title',
+              'يعرض الآن داخل التطبيق (${params.w}x${params.h}): $title',
+              'Playing inside app (${params.w}x${params.h}): $title',
             );
           });
         }
+      });
+      String audioTarget = '';
+      if (mediaTarget.contains('\n')) {
+        final parts = mediaTarget.split('\n');
+        mediaTarget = parts.first.trim();
+        if (parts.length > 1) audioTarget = parts[1].trim();
+      }
+      try {
+        final np = player.platform as dynamic;
+        await np.setProperty('ytdl', 'yes');
+        await np.setProperty('ytdl-format', 'bestvideo[height<=720]+bestaudio/best[height<=720]');
+        await np.setProperty('ytdl-raw-options', 'S:res:720,tbr');
+      } catch (_) {}
+
+      await player.open(Media(mediaTarget), play: true);
+      try {
+        await player.setVolume(100);
+        await player.setAudioTrack(AudioTrack.auto());
+      } catch (_) {}
+            debugPrint('MEDIA_TARGET_LEN: ${mediaTarget.length} | AUDIO_TARGET_EMPTY: ${audioTarget.isEmpty}');
+      if (audioTarget.isNotEmpty) {
+        Future.delayed(const Duration(milliseconds: 600), () async {
+          if (!mounted) return;
+          try {
+            await player.setAudioTrack(AudioTrack.uri(audioTarget));
+            await player.setVolume(100);
+            final nativePlayer = player.platform as dynamic;
+            await nativePlayer.setProperty('mute', 'no');
+            await nativePlayer.setProperty('volume', '100');
+            debugPrint('APPLIED_AUDIO_TRACK_URI');
+          } catch (e) {
+            debugPrint('AUDIO_TRACK_ERR: $e');
+          }
+        });
       }
 
-      ctrl.addListener(onVlcTick);
-
-      sw.stop();
-      debugPrint('VLC controller prepared in ${sw.elapsedMilliseconds}ms');
-
       if (!mounted) {
-        ctrl.removeListener(onVlcTick);
-        await ctrl.dispose();
+        await player.dispose();
         return;
       }
 
       setState(() {
-        _vlcController = ctrl;
+        _mkPlayer = player;
+        _mkVideoController = videoCtrl;
         _activeVideoTitle = title;
         _activeVideoUrl = url;
         _isPreparingVideo = false;
         _videoStatusMessage = _t(
-          'جاري بدء التشغيل داخل التطبيق: $title',
-          'Starting playback inside app: $title',
+          'يعرض الآن داخل التطبيق: $title',
+          'Playing inside app: $title',
         );
       });
-
-      Future<void>.delayed(const Duration(seconds: 45), () {
-        if (!mounted || settled || _vlcController != ctrl) return;
-        if (!ctrl.value.isPlaying) {
-          setState(() {
-            _videoStatusMessage = _t(
-              'استغرق بدء البث وقتاً أطول من المتوقع؛ تحقق من الاتصال أو جرّب جزءاً آخر.',
-              'Stream startup took longer than expected; check connection or try another part.',
-            );
-          });
-        }
-      });
     } catch (e) {
-      debugPrint('VLC playback error: $e');
+      debugPrint('In-app video playback error: $e');
       if (!mounted) return;
       setState(() {
-        _vlcController = null;
+        _mkPlayer = null;
+        _mkVideoController = null;
         _isPreparingVideo = false;
         _videoStatusMessage = _t(
-          'تعذر تشغيل المحاضرة داخل التطبيق (انتهت المهلة أو حدث خطأ).',
-          'Failed to play lecture inside app (timeout or error).',
+          'تعذر تشغيل المحاضرة داخل التطبيق: $e',
+          'Could not play lecture inside app: $e',
         );
       });
     }
@@ -2030,7 +2052,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
+        constraints: const BoxConstraints(maxWidth: 780),
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
@@ -2044,7 +2066,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                     _t('محاضرات الفيديو (NES 312)', 'Lecture Videos (NES 312)'),
                     style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                   ),
-
                 ],
               ),
               const SizedBox(height: 24),
@@ -2070,6 +2091,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                       onChanged: (val) {
                         if (val == null) return;
                         final nextList = _videosForChapter(val);
+                        _stopCurrentVideoPlayback();
                         setState(() {
                           _selectedVideoChapter = val;
                           _selectedVideoKey = nextList.isNotEmpty
@@ -2102,7 +2124,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                           ? null
                           : (val) {
                               if (val == null) return;
-                                _stopCurrentVideoPlayback();
+                              _stopCurrentVideoPlayback();
                               setState(() {
                                 _selectedVideoKey = val;
                                 _videoStatusMessage = null;
@@ -2121,43 +2143,38 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
-                  onPressed: _playSelectedVideo,
-                  icon: const Icon(Icons.play_arrow),
+                  onPressed: _isPreparingVideo ? null : _playSelectedVideo,
+                  icon: _isPreparingVideo
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.play_arrow),
                   label: Text(
-                    _t('تشغيل', 'Play'),
+                    _isPreparingVideo ? _t('جاري التجهيز...', 'Preparing...') : _t('تشغيل', 'Play'),
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   ),
                 ),
               ),
-              if (_videoStatusMessage != null) ...[
-                const SizedBox(height: 14),
-                                if (_vlcController != null)
-                  SizedBox(
-                    height: 300,
-                    width: double.infinity,
+              if (_mkVideoController != null) ...[
+                const SizedBox(height: 18),
+                SizedBox(
+                  height: 360,
+                  width: double.infinity,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: Colors.black,
-                        borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: Colors.white24),
                       ),
-                        child: VlcPlayer(
-                          controller: _vlcController!,
-                          aspectRatio: 16 / 9,
-                          placeholder: const Center(
-                            child: CircularProgressIndicator(),
-                          ),
-                        ),
-                      ),
+                      child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
                     ),
-                const SizedBox(height: 12),
-                if (_videoStatusMessage != null)
-                  Text(
-                    _videoStatusMessage!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 13),
                   ),
+                ),
               ],
+
             ],
           ),
         ),
@@ -3251,7 +3268,7 @@ Card(
               headers: {'Content-Type': 'application/json'},
               body: payload,
             )
-            .timeout(const Duration(seconds: 45));
+            .timeout(const Duration(seconds: 150));
         resp = candidate;
         if (candidate.statusCode != 404) break;
       }
