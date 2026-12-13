@@ -1,3 +1,17 @@
+
+async def _synthesize_narration_audio(text: str, out_mp3: Path, voice: str = "ar-SA-HamedNeural") -> None:
+    try:
+        import edge_tts
+        communicate = edge_tts.Communicate(text=text, voice=voice)
+        await communicate.save(str(out_mp3))
+        if out_mp3.exists() and out_mp3.stat().st_size > 0:
+            return
+    except Exception:
+        pass
+    from gtts import gTTS
+    lang = "ar" if any("\u0600" <= ch <= "\u06ff" for ch in text) else "en"
+    gTTS(text=text, lang=lang).save(str(out_mp3))
+
 from __future__ import annotations
 
 import asyncio
