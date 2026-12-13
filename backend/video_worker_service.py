@@ -48,10 +48,23 @@ def _normalize_key(topic: str, lang: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _target_slide_count(topic: str) -> int:
+    t = (topic or "").lower()
+    heavy_markers = ["vs", "versus", "compare", "comparison", "مقارنة", "الفرق", "خطوات", "how", "subnet", "routing", "tcp", "udp", "dns", "dhcp", "osi"]
+    score = sum(1 for m in heavy_markers if m in t) + (1 if len(t.split()) >= 5 else 0)
+    if score >= 3:
+        return 5
+    if score >= 1:
+        return 4
+    return 3
+
+
 def _sanitize_text(text: str) -> str:
-    cleaned = (text or "").replace("—", " - ").replace("–", " - ").replace("•", "-")
-    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    s = text or ""
+    s = s.replace("—", " - ").replace("–", " - ").replace("•", "- ").replace("★", "").replace("✨", "")
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", s)
+    s = re.sub(r"[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFA-Za-z0-9\s.,:;!?()/\-+='\"%]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
 
 
 def _load_ar_font(size: int, bold: bool = False):
@@ -155,201 +168,222 @@ def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, size: int, max_w: int, bol
 
 def _build_slides(topic: str, lang: str, context: str) -> List[dict[str, Any]]:
     lang_norm = "ar" if (lang or "").lower().startswith("ar") else "en"
+    target_n = _target_slide_count(topic)
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     model_name = (os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
 
     if api_key and genai is not None:
         prompt = (
-            "You are a friendly tutor giving a clear, light overview of a Computer Networks topic.\n"
+            "You are a clear, well-structured Computer Networks instructor.\n"
             f"Topic: {topic}\n"
-            f"Language: {'Arabic (simple, natural, with brief English terms when helpful)' if lang_norm == 'ar' else 'English (simple and clear)'}\n"
-            "Choose an appropriate number of slides between 4 and 6 based on the topic (4-5 for a single concept, up to 6 for a comparison).\n"
-            "Focus on the big picture: what it is, how it works simply, key examples/comparison, and a quick takeaway.\n"
-            "Return strictly valid JSON list (no markdown fences) of objects with keys: title, bullets (3 short points), narration (2-3 clear sentences).\n"
-            f"Reference context:\n{(context or '')[:3000]}"
+            f"Language: {'Arabic (clear, organized, natural tone with brief English terms when helpful)' if lang_norm == 'ar' else 'English (clear, organized, natural tone)'}\n"
+            f"Create exactly {target_n} slides matched to the topic's weight (no weird symbols or clutter).\n"
+            "Each slide object must have:\n"
+            "- title: clear section title\n"
+            "- summary: 1-2 short clear sentences\n"
+            "- bullets: list of 3 clear bullet points (or short comparison rows like 'Aspect | Option A | Option B' when comparing)\n"
+            "- narration: smooth spoken explanation (2-3 clear sentences) matching the slide.\n"
+            "Return strictly valid JSON list without markdown fences.\n"
+            f"Context:\n{(context or '')[:2500]}"
         )
         try:
             client = genai.Client(api_key=api_key)
-            cfg = genai_types.GenerateContentConfig(temperature=0.35) if genai_types else None
+            cfg = genai_types.GenerateContentConfig(temperature=0.3) if genai_types else None
             resp = client.models.generate_content(model=model_name, contents=prompt, config=cfg)
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip()).strip()
             parsed = json.loads(raw)
-            if isinstance(parsed, list) and 3 <= len(parsed) <= 7:
+            if isinstance(parsed, list) and len(parsed) >= 2:
                 out: List[dict[str, Any]] = []
-                for item in parsed[:6]:
+                for item in parsed[:target_n]:
                     if not isinstance(item, dict):
                         continue
                     title = _sanitize_text(str(item.get("title") or topic))
-                    bullets = [_sanitize_text(str(b)) for b in (item.get("bullets") or []) if _sanitize_text(str(b))][:3]
-                    narration = _sanitize_text(str(item.get("narration") or " ".join(bullets) or title))
+                    summary = _sanitize_text(str(item.get("summary") or ""))
+                    bullets = [_sanitize_text(str(b)) for b in (item.get("bullets") or []) if _sanitize_text(str(b))][:4]
+                    narration = _sanitize_text(str(item.get("narration") or summary or " ".join(bullets) or title))
                     if title and narration:
-                        out.append({"title": title, "bullets": bullets, "narration": narration})
-                if len(out) >= 3:
+                        out.append({"title": title, "summary": summary, "bullets": bullets, "narration": narration})
+                if len(out) >= 2:
                     return out
         except Exception:
             pass
 
     if lang_norm == "ar":
-        return [
+        base = [
             {
-                "title": f"فكرة عامة: {topic}",
+                "title": f"مقدمة واضحة: {topic}",
+                "summary": f"تعريف مبسّط بمفهوم {topic} ودوره الأساسي في شبكات الحاسوب.",
                 "bullets": [
-                    "ما هو المفهوم وما دوره الأساسي في الشبكات؟",
-                    "كيف يربط بين الأجهزة أو التطبيقات ببساطة؟",
-                    "متى نحتاجه في الاستخدام اليومي؟",
+                    "المفهوم الأساسي: ماذا يمثل ولماذا وُجد؟",
+                    "الموقع في الشبكة: أين يظهر أثناء انتقال البيانات؟",
+                    "الفائدة العملية: كيف يحسّن الموثوقية أو الأداء؟",
                 ],
-                "narration": f"خلينا ناخذ فكرة عامة وسريعة عن {topic}. الهدف هنا نفهم شو هو وكيف بيشتغل ببساطة بدون تعقيد.",
+                "narration": f"نبدأ بشرح واضح ومباشر لموضوع {topic}. الفكرة الأساسية هنا هي فهم دوره العملي في الشبكة خطوة بخطوة.",
             },
             {
-                "title": "كيف يعمل خطوة بخطوة",
+                "title": "آلية العمل خطوة بخطوة",
+                "summary": "كيف تتعامل الشبكة مع هذا المفهوم من لحظة الإرسال وحتى الوصول.",
                 "bullets": [
-                    "البيانات تتحرك بشكل منظم بين المرسل والمستقبل",
-                    "كل جزء له وظيفة واضحة ضمن مسار الشبكة",
-                    "التركيز على السهولة والوضوح قبل التفاصيل الدقيقة",
+                    "الخطوة الأولى: تجهيز البيانات أو الطلب عند المصدر",
+                    "الخطوة الثانية: تمريرها عبر العقد أو البروتوكولات المعنية",
+                    "الخطوة الثالثة: وصولها أو معالجتها بالشكل الصحيح عند الوجهة",
                 ],
-                "narration": "العملية بتبدأ لما نرسل أو نستقبل بيانات عبر الشبكة، وكل خطوة بتكمل الثانية حتى توصل الفكرة بوضوح.",
+                "narration": "عند انتقال البيانات عبر الشبكة، يتم تطبيق هذا المفهوم وفق خطوات منظمة تضمن وضوح المسار وسلامة التعامل مع الرسائل.",
             },
             {
-                "title": "مقارنة سريعة وخلاصة",
+                "title": "نقاط مقارنة وملاحظات مهمة",
+                "summary": "ملخص منظم يوضح الجوانب الأساسية والفرق مع الحالات المشابهة.",
                 "bullets": [
-                    "نقطة القوة الأساسية في هذا الأسلوب",
-                    "الفرق الجوهري مقارنة بالبدائل الأخرى",
-                    "الخلاصة: اختر الأنسب حسب حاجة التطبيق",
+                    "نقطة القوة: وضوح الدور وسهولة الفهم في التطبيقات",
+                    "الاعتبار المهم: يعتمد سلوكه على إعدادات الشبكة وحجم البيانات",
+                    "الخلاصة: ربط المفهوم بالسيناريو الفعلي يسهّل تذكره في الامتحان",
                 ],
-                "narration": "وبشكل مختصر، فهم الفكرة العامة والمقارنة السريعة بيساعدك تميز متى تستخدم هذا المفهوم ومتى تختار غيره.",
+                "narration": "ولترسيخ الفكرة، ركّز دائماً على الهدف الأساسي من المفهوم ومتى يكون هو الخيار الأنسب مقارنة بغيره.",
             },
         ]
+        if target_n >= 4:
+            base.insert(2, {
+                "title": "مثال عملي في الشبكات",
+                "summary": "تطبيق مباشر يقرّب الفكرة إلى الواقع العملي.",
+                "bullets": [
+                    "السيناريو: إرسال بيانات بين جهازين عبر شبكة محلية أو إنترنت",
+                    "النتيجة: يظهر أثر المفهوم بوضوح في تتبع المسار أو التحكم",
+                    "تنبيه شائع: تجنّب الخلط بين الوظيفة الأساسية والتفاصيل الفرعية",
+                ],
+                "narration": "في مثال عملي بسيط، نلاحظ كيف يظهر هذا المفهوم بوضوح أثناء تبادل البيانات بين الطرفين.",
+            })
+        return base[:target_n]
 
-    return [
+    base_en = [
         {
-            "title": f"Overview: {topic}",
+            "title": f"Clear Overview: {topic}",
+            "summary": f"A structured introduction to {topic} and its role in computer networks.",
             "bullets": [
-                "Core idea and role in computer networks",
-                "How communication flows simply",
-                "Practical everyday context",
+                "Core idea: what it does and why it exists",
+                "Network role: where it fits during data transfer",
+                "Practical value: how it supports reliability or efficiency",
             ],
-            "narration": f"Here is a light, clear overview of {topic}. We will focus on the big picture first without heavy jargon.",
+            "narration": f"Let us walk through a clear and structured overview of {topic}, focusing on how it works in practice.",
         },
         {
-            "title": "How It Works Simply",
+            "title": "Step-by-Step Operation",
+            "summary": "How packets or requests move through the network in clear stages.",
             "bullets": [
-                "Clear step-by-step flow between endpoints",
-                "Key components working together",
-                "Easy mental model for quick review",
+                "Step 1: source prepares and sends the data",
+                "Step 2: intermediate nodes or protocols handle it",
+                "Step 3: destination receives and processes it cleanly",
             ],
-            "narration": "Data moves through clear stages so you can see how the pieces fit together in practice.",
+            "narration": "During communication, data follows organized stages so each part of the network plays a clear role.",
         },
         {
-            "title": "Comparison & Takeaway",
+            "title": "Key Comparison & Takeaway",
+            "summary": "Organized points comparing key behavior and practical trade-offs.",
             "bullets": [
-                "Main strength of this approach",
-                "Key contrast with alternatives",
-                "Quick takeaway for exams and review",
+                "Key strength: clear responsibility and predictable behavior",
+                "Important factor: depends on workload and network conditions",
+                "Quick takeaway: connect the concept to real scenarios for revision",
             ],
-            "narration": "As a quick takeaway, knowing the core trade-offs makes it easy to pick the right approach.",
+            "narration": "As a final takeaway, keeping the main goal and trade-offs clear makes review much easier.",
         },
     ]
+    if target_n >= 4:
+        base_en.insert(2, {
+            "title": "Practical Network Example",
+            "summary": "A concrete example showing how the concept behaves in action.",
+            "bullets": [
+                "Scenario: two hosts exchanging traffic across a network",
+                "Observed behavior: clear effect on flow, addressing, or control",
+                "Common pitfall: confusing the core mechanism with edge cases",
+            ],
+            "narration": "In a practical network scenario, we can see this mechanism directly as traffic moves between hosts.",
+        })
+    return base_en[:target_n]
 
 
 def _render_slide_png(out_png: Path, topic: str, slide: dict[str, Any], idx: int, total: int) -> None:
-    w, h = 1280, 720
+    w, h = 1024, 576
     img = Image.new("RGB", (w, h), (15, 23, 42))
     draw = ImageDraw.Draw(img)
 
-    draw.rectangle([0, 0, w, 8], fill=(16, 185, 129))
-    draw.rounded_rectangle([36, 24, w - 36, h - 24], radius=16, fill=(24, 35, 56), outline=(51, 65, 85), width=2)
+    draw.rectangle([0, 0, w, 6], fill=(16, 185, 129))
+    draw.rounded_rectangle([28, 18, w - 28, h - 18], radius=14, fill=(24, 35, 56), outline=(51, 65, 85), width=2)
 
-    _draw_line(draw, (64, 44), f"net.AI  |  {topic}", 18, (52, 211, 153), bold=True)
-    draw.rounded_rectangle([w - 185, 38, w - 64, 72], radius=8, fill=(30, 41, 59), outline=(100, 116, 139), width=1)
-    _draw_line(draw, (w - 168, 45), f"Slide {idx} of {total}", 17, (241, 245, 249), bold=True)
+    _draw_line(draw, (52, 34), f"net.AI  |  {_sanitize_text(topic)[:55]}", 15, (52, 211, 153), bold=True)
+    draw.rounded_rectangle([w - 155, 28, w - 52, 56], radius=7, fill=(30, 41, 59), outline=(100, 116, 139), width=1)
+    _draw_line(draw, (w - 140, 34), f"{idx} / {total}", 14, (241, 245, 249), bold=True)
 
-    y = 90
-    for line in _wrap_lines(draw, slide.get("title") or topic, 30, w - 150, bold=True)[:2]:
-        _draw_line(draw, (64, y), line, 30, (248, 250, 252), bold=True)
-        y += 40
+    y = 70
+    for line in _wrap_lines(draw, slide.get("title") or topic, 25, w - 120, bold=True)[:2]:
+        _draw_line(draw, (52, y), line, 25, (248, 250, 252), bold=True)
+        y += 32
 
-    y += 10
-    draw.line([(64, y), (w - 64, y)], fill=(51, 65, 85), width=2)
-    y += 22
+    summary = _sanitize_text(slide.get("summary") or "")
+    if summary:
+        y += 4
+        for line in _wrap_lines(draw, summary, 17, w - 120, bold=False)[:2]:
+            _draw_line(draw, (52, y), line, 17, (148, 163, 184), bold=False)
+            y += 24
+
+    y += 8
+    draw.line([(52, y), (w - 52, y)], fill=(51, 65, 85), width=1)
+    y += 16
 
     for b in (slide.get("bullets") or [])[:4]:
-        for line in _wrap_lines(draw, f"- {b}", 22, w - 165, bold=False):
-            if y > h - 185:
-                break
-            _draw_line(draw, (76, y), line, 22, (226, 232, 240), bold=False)
-            y += 32
-        y += 8
-
-    draw.rounded_rectangle([64, h - 156, w - 64, h - 46], radius=12, fill=(15, 23, 42), outline=(52, 211, 153), width=1)
-    cap_y = h - 140
-    for line in _wrap_lines(draw, slide.get("narration") or "", 18, w - 165, bold=False)[:3]:
-        _draw_line(draw, (82, cap_y), line, 18, (203, 213, 225), bold=False)
-        cap_y += 28
-
-    img.save(out_png, format="PNG")
-
-
-def _split_segments(text: str, lang_norm: str) -> List[tuple[str, str]]:
-    clean = _sanitize_text(text)
-    if lang_norm == "en":
-        return [("en", clean)]
-    tokens = re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]+|[A-Za-z0-9_./+-]+|[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFA-Za-z0-9_./+-]+", clean)
-    segs: List[tuple[str, str]] = []
-    cur_l: Optional[str] = None
-    buf: List[str] = []
-    for tok in tokens:
-        t_l = "ar" if re.search(r"[\u0600-\u06FF]", tok) else ("en" if re.search(r"[A-Za-z]", tok) else (cur_l or "ar"))
-        if cur_l is None:
-            cur_l, buf = t_l, [tok]
-        elif t_l == cur_l:
-            buf.append(tok)
+        clean_b = _sanitize_text(b)
+        if "|" in clean_b:
+            cols = [c.strip() for c in clean_b.split("|") if c.strip()][:3]
+            draw.rounded_rectangle([52, y, w - 52, y + 32], radius=6, fill=(30, 41, 59), outline=(71, 85, 105), width=1)
+            col_x = 64
+            step_w = (w - 130) // max(1, len(cols))
+            for col in cols:
+                _draw_line(draw, (col_x, y + 6), col[:32], 15, (226, 232, 240), bold=True)
+                col_x += step_w
+            y += 38
         else:
-            merged = "".join(buf).strip()
-            if re.search(r"[\u0600-\u06FFA-Za-z0-9]", merged):
-                segs.append((cur_l, merged))
-            cur_l, buf = t_l, [tok]
-    if buf:
-        merged = "".join(buf).strip()
-        if re.search(r"[\u0600-\u06FFA-Za-z0-9]", merged):
-            segs.append((cur_l or "ar", merged))
-    return segs or [("ar", clean)]
+            for line in _wrap_lines(draw, f"- {clean_b}", 18, w - 130, bold=False)[:2]:
+                if y > h - 135:
+                    break
+                _draw_line(draw, (60, y), line, 18, (226, 232, 240), bold=False)
+                y += 26
+            y += 6
+
+    draw.rounded_rectangle([52, h - 118, w - 52, h - 34], radius=10, fill=(15, 23, 42), outline=(52, 211, 153), width=1)
+    cap_y = h - 106
+    for line in _wrap_lines(draw, slide.get("narration") or "", 15, w - 130, bold=False)[:3]:
+        _draw_line(draw, (66, cap_y), line, 15, (203, 213, 225), bold=False)
+        cap_y += 22
+
+    img.save(out_png, format="PNG", optimize=True)
 
 
 async def _synth_slide_audio(narration: str, out_mp3: Path, lang_norm: str, tmp_dir: Path) -> None:
     ar_voice = os.environ.get("EDGE_TTS_AR_VOICE") or "ar-SA-HamedNeural"
     en_voice = os.environ.get("EDGE_TTS_EN_VOICE") or "en-US-AndrewNeural"
-    parts = _split_segments(narration, lang_norm)
-    generated: List[Path] = []
-    for i, (s_lang, s_txt) in enumerate(parts):
-        p_mp3 = tmp_dir / f"seg_{i:02d}.mp3"
-        rate_arg = "-10%" if s_lang == "en" else "+0%"
-        voice = en_voice if s_lang == "en" else ar_voice
+    clean = _sanitize_text(narration)
+    if not clean:
+        clean = "شرح مبسّط للموضوع." if lang_norm == "ar" else "Clear overview of the topic."
+
+    if lang_norm == "en":
         try:
-            comm = edge_tts.Communicate(text=s_txt, voice=voice, rate=rate_arg)
-            await asyncio.wait_for(comm.save(str(p_mp3)), timeout=25.0)
-            if p_mp3.exists() and p_mp3.stat().st_size > 0:
-                generated.append(p_mp3)
+            comm = edge_tts.Communicate(text=clean, voice=en_voice, rate="-12%")
+            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=25.0)
+            if out_mp3.exists() and out_mp3.stat().st_size > 0:
+                return
         except Exception:
-            continue
+            pass
+    else:
+        try:
+            comm = edge_tts.Communicate(text=clean, voice=ar_voice, rate="+0%")
+            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=25.0)
+            if out_mp3.exists() and out_mp3.stat().st_size > 0:
+                return
+        except Exception:
+            pass
 
     async with FFMPEG_LOCK:
-        if not generated:
-            await asyncio.to_thread(
-                subprocess.run,
-                ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "2.0", "-q:a", "9", str(out_mp3)],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            return
-        if len(generated) == 1:
-            await asyncio.to_thread(subprocess.run, ["cp", str(generated[0]), str(out_mp3)], check=True)
-            return
-        lst = tmp_dir / "segs.txt"
-        lst.write_text("\n".join(f"file '{f.as_posix()}'" for f in generated) + "\n", encoding="utf-8")
         await asyncio.to_thread(
             subprocess.run,
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(out_mp3)],
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "2.5", "-q:a", "9", str(out_mp3)],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -375,10 +409,12 @@ async def _encode_slide_clip(png_path: Path, mp3_path: Path, out_ts: Path) -> No
                 "stillimage",
                 "-preset",
                 "ultrafast",
+                "-crf",
+                "28",
                 "-pix_fmt",
                 "yuv420p",
                 "-r",
-                "15",
+                "8",
                 "-c:a",
                 "aac",
                 "-b:a",

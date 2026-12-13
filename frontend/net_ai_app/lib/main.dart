@@ -2308,45 +2308,104 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     });
 
     try {
-      final resp = await http.post(
-        Uri.parse('$kDefaultBackendUrl/generate-video'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'topic': cleanTopic,
-          'lang': widget.isArabic ? 'ar' : 'en',
-        }),
-      );
+      final resp = await http
+          .post(
+            Uri.parse('$kDefaultBackendUrl/generate-video'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'topic': cleanTopic,
+              'lang': widget.isArabic ? 'ar' : 'en',
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
       if (resp.statusCode != 200) {
         throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
       }
-      final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-      final urlPath = (data['url_path'] ?? '').toString().trim();
-      final fullUrl = urlPath.startsWith('http') ? urlPath : '$kDefaultBackendUrl$urlPath';
-      final vidId = (data['id'] ?? DateTime.now().microsecondsSinceEpoch.toString()).toString();
+      Map<String, dynamic> data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
 
-      String localSavedPath = '';
-      try {
-        final dlResp = await http.get(Uri.parse(fullUrl));
-        if (dlResp.statusCode == 200 && dlResp.bodyBytes.isNotEmpty) {
-          final homeDir = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-          final localDir = Directory('$homeDir/.local/share/net_ai/generated_videos');
-          if (!await localDir.exists()) {
-            await localDir.create(recursive: true);
-          }
-          final safeName = vidId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-          final localFile = File('${localDir.path}/${safeName}_$cleanTopic.mp4'.replaceAll(' ', '_'));
-          await localFile.writeAsBytes(dlResp.bodyBytes, flush: true);
-          if (await localFile.exists() && await localFile.length() > 0) {
-            localSavedPath = localFile.path;
+      String status = (data['status'] ?? '').toString().toLowerCase().trim();
+      final jobId = (data['job_id'] ?? '').toString().trim();
+
+      if ((status == 'queued' || status == 'processing') && jobId.isNotEmpty) {
+        final deadline = DateTime.now().add(const Duration(minutes: 6));
+        while (DateTime.now().isBefore(deadline)) {
+          if (!mounted) return;
+          setState(() {
+            _videoStatusMessage = _t(
+              status == 'queued'
+                  ? 'الفيديو في طابور التوليد، يرجى الانتظار قليلاً...'
+                  : 'جاري توليد الشرائح والصوت وتجميع الفيديو...',
+              status == 'queued'
+                  ? 'Video is queued for generation, please wait...'
+                  : 'Generating slides, voiceover, and assembling video...',
+            );
+          });
+          await Future.delayed(const Duration(seconds: 4));
+          final stResp = await http
+              .get(Uri.parse('$kDefaultBackendUrl/video-status/$jobId'))
+              .timeout(const Duration(seconds: 25));
+          if (stResp.statusCode == 200) {
+            data = jsonDecode(utf8.decode(stResp.bodyBytes)) as Map<String, dynamic>;
+            status = (data['status'] ?? '').toString().toLowerCase().trim();
+            if (status == 'completed' || status == 'failed') {
+              break;
+            }
           }
         }
-      } catch (_) {}
+      }
+
+      if (status == 'failed') {
+        throw Exception((data['error'] ?? 'Video worker failed').toString());
+      }
+
+      final rawUrl = (data['video_url'] ?? data['download_url'] ?? data['url_path'] ?? '')
+          .toString()
+          .trim();
+      final fullUrl = rawUrl.isEmpty
+          ? ''
+          : (rawUrl.startsWith('http')
+              ? rawUrl
+              : '$kDefaultBackendUrl/${rawUrl.replaceFirst(RegExp(r'^/+'), '')}');
+      if (fullUrl.isEmpty) {
+        throw Exception('Video URL is not ready yet.');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _videoStatusMessage = _t(
+          'اكتمل التوليد، جاري تحميل ملف الفيديو وتجهيزه للتشغيل...',
+          'Generation complete, downloading video file...',
+        );
+      });
+
+      final vidId = (data['job_id'] ?? data['id'] ?? DateTime.now().microsecondsSinceEpoch.toString())
+          .toString();
+      final dlResp = await http
+          .get(Uri.parse(fullUrl))
+          .timeout(const Duration(seconds: 90));
+      if (dlResp.statusCode != 200 || dlResp.bodyBytes.isEmpty) {
+        throw Exception('Failed to download completed video file.');
+      }
+
+      final homeDir = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+      final localDir = Directory('$homeDir/.local/share/net_ai/generated_videos');
+      if (!await localDir.exists()) {
+        await localDir.create(recursive: true);
+      }
+      final safeName = vidId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final safeTopic = cleanTopic.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_');
+      final localFile = File('${localDir.path}/${safeName}_$safeTopic.mp4');
+      await localFile.writeAsBytes(dlResp.bodyBytes, flush: true);
+      if (!await localFile.exists() || await localFile.length() <= 0) {
+        throw Exception('Downloaded video file is empty.');
+      }
 
       final entry = <String, String>{
         'id': vidId,
         'topic': (data['topic'] ?? cleanTopic).toString(),
         'url': fullUrl,
-        'local_path': localSavedPath,
+        'local_path': localFile.path,
         'created_at': DateTime.now().toIso8601String(),
       };
 
@@ -2359,8 +2418,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         _showQuizView = false;
         _showVideosView = false;
         _videoStatusMessage = _t(
-          'تم توليد الفيديو وحفظه في "فيديوهاتي".',
-          'Video generated and saved to "My Videos".',
+          'تم تحميل الفيديو بالكامل وأصبح جاهزاً للتشغيل في "فيديوهاتي".',
+          'Video downloaded completely and ready to play in "My Videos".',
         );
       });
       await _saveMyGeneratedVideos();
