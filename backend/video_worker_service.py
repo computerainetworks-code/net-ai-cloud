@@ -51,28 +51,93 @@ class VideoRequest(BaseModel):
     context: str = ""
 
 
-def _is_valid_topic(topic: str) -> bool:
-    t = re.sub(r"\s+", " ", (topic or "").strip())
-    if len(t) < 2:
-        return False
-    words = [w for w in t.split(" ") if w]
-    if not words:
-        return False
-    valid_words = 0
+class TopicEvaluationError(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _has_arabic(text: str) -> bool:
+    return bool(re.search(r"[\u0600-\u06FF]", text or ""))
+
+
+def _evaluate_topic_with_ai(topic: str, is_ar: bool) -> None:
+    clean = re.sub(r"\s+", " ", (topic or "").strip())
+    if not clean:
+        raise TopicEvaluationError(
+            "المدخل فارغ. يرجى كتابة موضوع أو سؤال واضح في شبكات الحاسوب."
+            if is_ar
+            else "Input is empty. Please enter a clear computer networks topic or question."
+        )
+
+    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    model_name = (os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+
+    if api_key and genai is not None:
+        eval_prompt = (
+            "أنت مدقق أسئلة أكاديمي لمادة شبكات الحاسوب.\n"
+            "قيّم الإدخال التالي لمعرفة هل هو واضح ومكتمل ومنطقي لتوليد فيديو شرح أم لا.\n"
+            "أمثلة على الإدخال الناقص أو غير المنطقي:\n"
+            "- كلمة 'الفرق' أو 'مقارنة' بدون تحديد الطرفين المطلوب مقارنتهما.\n"
+            "- كلام عشوائي أو حروف غير مفهومة أو جملة مبتورة لا تعطي موضوعاً واضحاً.\n"
+            "- سؤال غير منطقي أو خارج المنطق العلمي.\n"
+            "أعد JSON فقط بالشكل التالي بدون أي نص إضافي:\n"
+            '{"valid": true/false, "reason": "شرح مختصر وواضح بالعربية للمشكلة وما ينقص إذا كان valid=false"}\n'
+            f"الإدخال: {clean}"
+        )
+        try:
+            client = genai.Client(api_key=api_key)
+            cfg = genai_types.GenerateContentConfig(temperature=0.0) if genai_types else None
+            resp = client.models.generate_content(model=model_name, contents=eval_prompt, config=cfg)
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip()).strip()
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("valid") is False:
+                reason = _sanitize_text(str(data.get("reason") or ""))
+                if not reason:
+                    reason = (
+                        "السؤال ناقص أو غير واضح؛ يرجى تحديد الموضوع أو الطرفين المطلوب شرحهما بدقة."
+                        if is_ar
+                        else "The question is incomplete or unclear; please specify the exact topic."
+                    )
+                raise TopicEvaluationError(reason)
+            if isinstance(data, dict) and data.get("valid") is True:
+                return
+        except TopicEvaluationError:
+            raise
+        except Exception:
+            pass
+
+    # فحص احتياطي في حال غياب مفتاح Gemini أو تعذر الاتصال
+    incomplete_patterns = [
+        r"^(الفرق|فرق|مقارنة|قارن|شرح|اشرح|ما هو|ما هي|كيف|ليه|لماذا)\s*$",
+        r"^(the difference|difference between|compare|explain|what is)\s*$",
+    ]
+    for pat in incomplete_patterns:
+        if re.match(pat, clean, flags=re.IGNORECASE):
+            raise TopicEvaluationError(
+                f"السؤال '{clean}' ناقص؛ يرجى تحديد الموضوع أو العناصر المطلوب مقارنتها أو شرحها."
+                if is_ar
+                else f"'{clean}' is incomplete; please specify what to compare or explain."
+            )
+
+    words = [w for w in clean.split(" ") if w]
+    valid_tokens = 0
     for w in words:
-        cleaned = re.sub(r"[^\u0600-\u06FFa-zA-Z0-9-]", "", w)
-        if len(cleaned) < 2:
+        tok = re.sub(r"[^\u0600-\u06FFa-zA-Z0-9-]", "", w)
+        if len(tok) < 2:
             continue
-        if re.search(r"(.)\1{3,}", cleaned):
+        if re.search(r"(.)\1{2,}", tok):
             continue
-        if re.fullmatch(r"[a-zA-Z0-9-]+", cleaned) and len(cleaned) >= 4:
-            if not re.search(r"[aeiouAEIOU]", cleaned):
-                continue
-        valid_words += 1
-    if valid_words == 0:
-        return False
-    letters = len(re.findall(r"[\u0600-\u06FFa-zA-Z]", t))
-    return letters >= 2
+        if re.fullmatch(r"[a-zA-Z0-9-]+", tok) and len(tok) >= 4 and not re.search(r"[aeiouAEIOU]", tok):
+            continue
+        valid_tokens += 1
+
+    if valid_tokens == 0:
+        raise TopicEvaluationError(
+            "النص غير واضح أو عشوائي؛ يرجى كتابة سؤال أو موضوع صحيح في شبكات الحاسوب."
+            if is_ar
+            else "The text is unclear or random; please enter a valid computer networks topic."
+        )
 
 
 def _normalize_key(topic: str, lang: str) -> str:
@@ -80,10 +145,6 @@ def _normalize_key(topic: str, lang: str) -> str:
     clean_lang = "ar" if (lang or "").lower().startswith("ar") else "en"
     raw = f"{clean_lang}::{clean_topic}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-
-
-def _has_arabic(text: str) -> bool:
-    return bool(re.search(r"[\u0600-\u06FF]", text or ""))
 
 
 def _target_slide_count(topic: str) -> int:
@@ -600,8 +661,12 @@ async def health() -> dict[str, Any]:
 async def create_video_job(req: VideoRequest, x_video_secret: Optional[str] = Header(default=None)) -> dict[str, Any]:
     _check_auth(x_video_secret)
     topic = (req.topic or "").strip()
-    if not _is_valid_topic(topic):
-        raise HTTPException(status_code=400, detail="Unclear or random topic; video generation skipped")
+    is_ar = _has_arabic(topic) or _has_arabic(req.context or "") or (req.lang or "").lower().startswith("ar")
+    try:
+        await asyncio.to_thread(_evaluate_topic_with_ai, topic, is_ar)
+    except TopicEvaluationError as err:
+        raise HTTPException(status_code=400, detail=err.reason)
+
     cache_key = _normalize_key(topic, req.lang)
     cache_path = CACHE_DIR / f"{cache_key}.mp4"
     if cache_path.exists() and cache_path.stat().st_size > 0:
