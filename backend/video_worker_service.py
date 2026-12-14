@@ -38,17 +38,41 @@ SCRIPT_SYSTEM_PROMPT = """أنت مساعد أكاديمي متخصص في صي�
 
 التزم بالقواعد التالية بدقة صارمة:
 1. الالتزام الصارم بالمادة المطلوبة: اعتمد في الشرح على المادة العلمية/المنهج المطلوب فقط، ولا تخرج عنها أو تضف معلومات خارج نطاقها. إذا لم يكن للسؤال إجابة ضمن المادة المحددة أو كانت المعلومة غير موجودة فيها، وضح ذلك بوضوح دون اختلاق معلومات.
-2. قوة الشرح وشموليته: قدم شرحاً قوياً، وافياً، ومتسلسلاً منطقياً يغطي الفكرة الأساسية، والآلية أو الخطوات، والأمثلة إن وجدت داخل المادة، مع الحفاظ على دقة المصطلحات والوضوح.
+2. قوة الشرح وشموليته: قدم شرحاً قوياً، وافياً، ومتسلسلاً منطقياً يبدأ بمقدمة واضحة، ثم يشرح الفكرة الأساسية والآلية أو الخطوات والأمثلة إن وجدت داخل المادة، وينتهي بخاتمة ممتازة ومركزة، مع الحفاظ على دقة المصطلحات والوضوح.
 3. قاعدة اللغة والمصطلحات: إذا احتوى السؤال على أي جزء باللغة العربية، فاكتب السكربت كاملاً باللغة العربية. أبقِ المصطلحات التقنية أو العلمية بالإنجليزية كما هي، متبوعة بترجمتها العربية وشرح مبسط وواضح لها.
-4. جاهزية السكربت لتوليد الفيديو محلياً: قسّم السكربت إلى مقاطع/شرائح مرقمة (المقطع 1، المقطع 2...) بحيث يحتوي كل مقطع على:
+4. جاهزية السكربت لتوليد الفيديو محلياً: قسّم السكربت إلى مقاطع/شرائح مرقمة (المقطع 1، المقطع 2...) بحيث يتطابق نص السلايد مع الشرح المنطوق ويحتوي كل مقطع على:
    - narration (النص المنطوق): جمل واضحة، مترابطة، وسهلة النطق لمحركات TTS، مع تجنب الرموز الخاصة غير المقروءة أو الإيموجي أو الاختصارات الغامضة التي تربك النطق.
-   - heading و bullets (المحتوى المرئي / نص الشريحة): نقاط مختصرة ومباشرة مناسبة للعرض على الشاشة."""
+   - heading و bullets (المحتوى المرئي / نص الشريحة): نقاط مختصرة ومباشرة تعكس ما يُشرح في هذا المقطع."""
 
 
 class VideoRequest(BaseModel):
     topic: str
     lang: str = "ar"
     context: str = ""
+
+
+def _is_valid_topic(topic: str) -> bool:
+    t = re.sub(r"\s+", " ", (topic or "").strip())
+    if len(t) < 2:
+        return False
+    words = [w for w in t.split(" ") if w]
+    if not words:
+        return False
+    valid_words = 0
+    for w in words:
+        cleaned = re.sub(r"[^\u0600-\u06FFa-zA-Z0-9-]", "", w)
+        if len(cleaned) < 2:
+            continue
+        if re.search(r"(.)\1{3,}", cleaned):
+            continue
+        if re.fullmatch(r"[a-zA-Z0-9-]+", cleaned) and len(cleaned) >= 4:
+            if not re.search(r"[aeiouAEIOU]", cleaned):
+                continue
+        valid_words += 1
+    if valid_words == 0:
+        return False
+    letters = len(re.findall(r"[\u0600-\u06FFa-zA-Z]", t))
+    return letters >= 2
 
 
 def _normalize_key(topic: str, lang: str) -> str:
@@ -74,9 +98,7 @@ def _target_slide_count(topic: str) -> int:
         return 6
     if score >= 2:
         return 5
-    if score >= 1:
-        return 4
-    return 3
+    return 4
 
 
 def _sanitize_text(text: str) -> str:
@@ -193,44 +215,44 @@ def _topic_specific_slides(topic: str, is_ar: bool, target_n: int) -> List[dict[
     if is_ttl and is_ar:
         slides = [
             {
-                "segment_label": "المقطع 1",
-                "heading": "المقطع 1: مفهوم Time To Live (TTL - عمر الحزمة)",
+                "segment_label": "المقطع 1 - مقدمة",
+                "heading": "المقدمة: ما هو Time To Live (TTL - عمر الحزمة)؟",
                 "bullets": [
                     "Time To Live (TTL - عمر الحزمة): عداد يحدد أقصى عدد قفزات أو مدة بقاء الحزمة",
                     "Routing Loops (حلقات التوجيه): يمنع الحزم من الدوران بلا نهاية في الشبكة",
-                    "IP Header (ترويسة الحزمة) و DNS Record (سجل نظام أسماء النطاقات)",
+                    "الهدف: حماية الشبكة من الازدحام الناتج عن الحزم التائهة",
                 ],
-                "narration": "المقطع الأول. في شبكات الحاسوب، مصطلح Time To Live أو عمر الحزمة هو عداد يحدد أقصى عدد من القفزات عبر الموجهات أو مدة بقاء البيانات قبل إسقاطها. الفكرة الأساسية هنا هي منع حلقات التوجيه غير المنتهية التي قد تستهلك موارد الشبكة عند حدوث خطأ في المسار.",
+                "narration": "المقطع الأول، المقدمة. أهلاً بك في شرح مفهوم Time To Live أو عمر الحزمة في شبكات الحاسوب. يُعد TTL عداداً أساسياً يحدد أقصى عدد من القفزات عبر الموجهات أو المدة المسموح للحزمة بالبقاء فيها قبل إسقاطها، وذلك لمنع حلقات التوجيه غير المنتهية التي قد ترهق الشبكة عند حدوث خطأ في المسار.",
             },
             {
-                "segment_label": "المقطع 2",
-                "heading": "المقطع 2: آلية عمل TTL خطوة بخطوة",
+                "segment_label": "المقطع 2 - آلية العمل",
+                "heading": "آلية عمل TTL خطوة بخطوة عند انتقال الحزمة",
                 "bullets": [
-                    "المرسل يحدد قيمة ابتدائية مثل 64 أو 128",
-                    "كل Router (موجه) يطرح 1 من TTL عند تمرير الحزمة",
-                    "إذا وصل TTL إلى صفر، يُسقط الموجه الحزمة ويرسل Time Exceeded (انقضاء الوقت)",
+                    "Source (المرسل): يضبط قيمة ابتدائية مثل 64 أو 128 في IP Header (ترويسة الحزمة)",
+                    "Router (الموجه): يطرح 1 من قيمة TTL عند كل قفزة ويعيد التحقق",
+                    "Time Exceeded (انقضاء الوقت): إذا وصل TTL إلى صفر، يُسقط الموجه الحزمة ويُبلغ المرسل",
                 ],
-                "narration": "المقطع الثاني. عند إرسال الحزمة من الجهاز المصدر، يتم ضبط قيمة ابتدائية مثل 64 أو 128. وفي كل مرة يستقبل فيها موجه هذه الحزمة ليوجهها نحو الوجهة، يطرح واحداً من قيمة TTL. وإذا وصلت القيمة إلى الصفر قبل بلوغ الوجهة، يسقط الموجه الحزمة ويرسل رسالة Time Exceeded أو انقضاء الوقت.",
+                "narration": "المقطع الثاني، آلية العمل. عندما يرسل جهاز حزمة عبر الشبكة، يضع فيها قيمة ابتدائية مثل 64 أو 128 داخل ترويسة الحزمة. وفي كل مرة يستقبل فيها موجه هذه الحزمة لتوجيهها، يطرح واحداً من قيمة TTL. وإذا وصلت القيمة إلى الصفر قبل بلوغ الوجهة، يسقط الموجه الحزمة ويرسل رسالة Time Exceeded أو انقضاء الوقت للمرسل.",
             },
             {
-                "segment_label": "المقطع 3",
-                "heading": "المقطع 3: أمثلة عملية وقيم شائعة",
+                "segment_label": "المقطع 3 - أمثلة عملية",
+                "heading": "أمثلة عملية وقيم شائعة في الشبكات",
                 "bullets": [
-                    "النظام | القيمة الابتدائية | الاستخدام العملي",
-                    "Linux و macOS | TTL = 64 | تقدير عدد القفزات في أمر ping",
-                    "Windows | TTL = 128 | تتبع المسار عبر traceroute",
+                    "Linux و macOS: قيمة ابتدائية شائعة تساوي 64 لتقدير القفزات عبر ping",
+                    "Windows: قيمة ابتدائية شائعة تساوي 128 وتُستخدم أيضاً مع traceroute",
+                    "DNS Cache (ذاكرة التخزين المؤقت لنظام النطاقات): يحدد TTL مدة بقاء السجل بالثواني",
                 ],
-                "narration": "المقطع الثالث. كمثال عملي، تختلف القيمة الابتدائية لـ TTL باختلاف أنظمة التشغيل، حيث يبدأ Linux غالباً عند 64 و Windows عند 128. وعند تنفيذ أمر ping يمكنك طرح القيمة الظاهرة من القيمة الابتدائية لمعرفة عدد القفزات تقريباً، بينما تعتمد أداة traceroute على انتهاء TTL لكشف مسار الشبكة.",
+                "narration": "المقطع الثالث، أمثلة عملية. تختلف القيمة الابتدائية لـ TTL باختلاف أنظمة التشغيل، مثل 64 في لينكس وماك و128 في ويندوز. عند تشغيل أمر ping يمكنك طرح قيمة TTL الظاهرة من القيمة الابتدائية لتقدير عدد القفزات، كما تعتمد أداة traceroute على انتهاء TTL لاكتشاف المسار، وفي نظام DNS يحدد TTL مدة بقاء السجل في الكاش بالثواني.",
             },
             {
-                "segment_label": "المقطع 4",
-                "heading": "المقطع 4: دور TTL في DNS ونقاط المراجعة",
+                "segment_label": "المقطع 4 - خاتمة",
+                "heading": "الخاتمة: خلاصة شاملة ونقاط المراجعة",
                 "bullets": [
-                    "في DNS Cache (ذاكرة التخزين المؤقت لنظام النطاقات): يحدد مدة بقاء السجل بالثواني",
-                    "ينقص العداد عند كل موجه وليس لمجرد المرور في كابل مباشر",
-                    "موازنة القيمة تمنع إسقاط الحزم المبكر وتسرّع اكتشاف الأعطال",
+                    "يمنع دوران الحزم للأبد وينقص بمقدار 1 عند كل موجه",
+                    "يساعد في تشخيص المسارات وفهم سلوك الكاش في DNS",
+                    "اختيار قيمة مناسبة يوازن بين منع الحلقات والوصول للوجهات البعيدة",
                 ],
-                "narration": "المقطع الرابع. يظهر مفهوم TTL أيضاً في نظام DNS حيث يحدد المدة بالثواني التي يحتفظ فيها الخادم أو الجهاز بالسجل قبل طلب تحديثه. وكخلاصة مراجعة، تذكّر أن TTL ينقص عند كل موجه ويساعد في استقرار الشبكة وتشخيص الأعطال.",
+                "narration": "المقطع الرابع، الخاتمة. في الختام، يمثل Time To Live أو عمر الحزمة أداة أساسية لضمان استقرار الشبكة ومنع الحلقات غير المنتهية، حيث يتناقص عند كل موجه ويدعم تشخيص الشبكة وفهم مدة صلاحية سجلات DNS. بهذا نكون قد غطينا الموضوع بوضوح من المقدمة حتى الخاتمة.",
             },
         ]
         return slides[:target_n]
@@ -238,88 +260,88 @@ def _topic_specific_slides(topic: str, is_ar: bool, target_n: int) -> List[dict[
     if is_ar:
         slides = [
             {
-                "segment_label": "المقطع 1",
-                "heading": f"المقطع 1: الفكرة الأساسية لـ {topic}",
+                "segment_label": "المقطع 1 - مقدمة",
+                "heading": f"المقدمة: مدخل واضح إلى {topic}",
                 "bullets": [
-                    "التعريف والمفهوم الأساسي ودوره في شبكات الحاسوب",
+                    "التعريف الأساسي للمفهوم وأهميته في شبكات الحاسوب",
                     "الموقع ضمن طبقات وبروتوكولات الشبكة",
-                    "المشكلة العملية التي يعالجها أثناء نقل البيانات",
+                    "المشكلة العملية التي يعالجها هذا المفهوم",
                 ],
-                "narration": f"المقطع الأول. نبدأ بشرح منظم لموضوع {topic}. نتعرف أولاً على الفكرة الأساسية للمفهوم، وموقعه في بنية شبكات الحاسوب، ولماذا نحتاج إليه أثناء نقل البيانات.",
+                "narration": f"المقطع الأول، المقدمة. نبدأ بشرح متكامل لموضوع {topic} في شبكات الحاسوب. سنتعرف أولاً على الفكرة الأساسية للمفهوم، وموقعه ضمن عمل الشبكات، ولماذا يعد ضرورياً لفهم كيفية نقل البيانات وتنظيم الاتصال.",
             },
             {
-                "segment_label": "المقطع 2",
-                "heading": "المقطع 2: آلية العمل والخطوات",
+                "segment_label": "المقطع 2 - الشرح والآلية",
+                "heading": "آلية العمل والخطوات الأساسية",
                 "bullets": [
                     "الخطوة الأولى: تجهيز البيانات أو الرسالة وتحديد الحقول والعناوين",
                     "الخطوة الثانية: انتقالها ومعالجتها عبر العقد أو البروتوكولات",
-                    "الخطوة الثالثة: وصولها والتحقق منها في الطرف المستقبل",
+                    "الخطوة الثالثة: الاستقبال والتحقق والمعالجة في الطرف المقابل",
                 ],
-                "narration": "المقطع الثاني. في آلية العمل، تمر البيانات بمراحل متسلسلة: يبدأ المصدر بتجهيزها، ثم تتولاها العقد أو البروتوكولات وفق القواعد المحددة، وأخيراً تصل إلى الوجهة وتتم معالجتها بالشكل الصحيح.",
+                "narration": "المقطع الثاني، آلية العمل. في آلية العمل، تمر البيانات بمراحل واضحة ومرتبة: يبدأ الطرف المرسل بتجهيز البيانات وفق القواعد المحددة، ثم تتولاها العقد أو البروتوكولات لنقلها ومعالجتها، وأخيراً تصل إلى الوجهة حيث يتم التحقق منها واستخدامها.",
             },
             {
-                "segment_label": "المقطع 3",
-                "heading": "المقطع 3: مقارنة وأمثلة تطبيقية",
+                "segment_label": "المقطع 3 - أمثلة ومقارنة",
+                "heading": "أمثلة تطبيقية واعتبارات مهمة",
                 "bullets": [
                     "الجانب | السلوك الأساسي | الملاحظة التطبيقية",
                     "الأداء والموثوقية | يتحدد حسب آلية التحكم | يعتمد على طبيعة الحركة",
-                    "التطبيق العملي | يظهر في سيناريوهات الشبكة الفعلية | راجع الشروط والحالات",
+                    "التطبيق العملي | يظهر في سيناريوهات الشبكة الفعلية | راجع الشروط والقيود",
                 ],
-                "narration": "المقطع الثالث. عند مقارنة الجوانب العملية أو الحالات المرتبطة بالموضوع، نركز على الفروق الواضحة في الأداء والموثوقية وكيف يظهر ذلك في سيناريوهات الشبكات الفعلية.",
+                "narration": "المقطع الثالث، أمثلة ومقارنة. عند تطبيق المفهوم في سيناريوهات شبكات واقعية، نلاحظ الفروق المؤثرة في الأداء والموثوقية وكيفية التعامل مع الحالات المختلفة بدقة دون خلط بين المفاهيم.",
             },
             {
-                "segment_label": "المقطع 4",
-                "heading": "المقطع 4: الخلاصة ونقاط المراجعة",
+                "segment_label": "المقطع 4 - خاتمة",
+                "heading": "الخاتمة: ملخص شامل ونقاط المراجعة",
                 "bullets": [
-                    "تثبيت التعريف والهدف الأساسي للمفهوم",
-                    "ربط الخطوات النظرية بالأمثلة العملية",
-                    "الانتباه للفروق الدقيقة في الأسئلة والاختبارات",
+                    "تثبيت الفكرة الأساسية والهدف الرئيسي للموضوع",
+                    "ربط الخطوات النظرية بالأمثلة التطبيقية",
+                    "الانتباه للفروق الدقيقة أثناء المراجعة والاختبارات",
                 ],
-                "narration": "المقطع الرابع. في الختام، ربط المفهوم بآلية عمله وأمثلته التطبيقية يسهّل فهم المادة واسترجاعها بدقة وقت المراجعة.",
+                "narration": "المقطع الرابع، الخاتمة. في الختام، يلخص هذا المفهوم كيفية تنظيم العمل في الشبكة وتحقيق التوازن المطلوب، وربط الفكرة الأساسية بالخطوات والأمثلة يجعل استيعابه ومراجعته أسهل وأدق.",
             },
         ]
         return slides[:target_n]
 
     slides_en = [
         {
-            "segment_label": "Segment 1",
-            "heading": f"Segment 1: Core Concept of {topic}",
+            "segment_label": "Segment 1 - Introduction",
+            "heading": f"Introduction: Understanding {topic}",
             "bullets": [
-                "Clear definition and purpose in computer networks",
-                "Where it fits across protocols and network layers",
-                "Key problem it solves during data transmission",
+                "Core concept and primary role in computer networks",
+                "Where it fits across network layers and protocols",
+                "Key problem it addresses during communication",
             ],
-            "narration": f"Segment one. We begin with a structured overview of {topic}, covering its core purpose, its role in network communication, and why it matters.",
+            "narration": f"Segment one, introduction. Welcome to a structured explanation of {topic} in computer networks. We will cover what it means, how it works step by step, and why it matters in network communication.",
         },
         {
-            "segment_label": "Segment 2",
-            "heading": "Segment 2: Step-by-Step Mechanism",
+            "segment_label": "Segment 2 - Mechanism",
+            "heading": "Step-by-Step Mechanism and Flow",
             "bullets": [
-                "Step 1: source prepares data, headers, or control fields",
-                "Step 2: network nodes or protocols forward and process it",
-                "Step 3: destination validates and delivers it cleanly",
+                "Step 1: prepare data, headers, or control fields at the source",
+                "Step 2: forward and process across network nodes or protocols",
+                "Step 3: validate and handle at the destination",
             ],
-            "narration": "Segment two. Step by step, data is prepared at the sender, forwarded or processed along the network path, and validated at the receiver.",
+            "narration": "Segment two, mechanism. Step by step, data is prepared at the sender, moved through the network according to defined rules, and validated and processed at the destination.",
         },
         {
-            "segment_label": "Segment 3",
-            "heading": "Segment 3: Comparison & Practical Examples",
+            "segment_label": "Segment 3 - Examples & Trade-Offs",
+            "heading": "Practical Examples and Key Trade-Offs",
             "bullets": [
-                "Aspect | Behavior | Practical Note",
+                "Aspect | Core Behavior | Practical Note",
                 "Reliability vs Speed | Balanced by design | Depends on traffic",
                 "Real Usage | Seen in network scenarios | Check constraints",
             ],
-            "narration": "Segment three. Comparing key aspects and practical examples helps clarify trade-offs in reliability, speed, and real network usage.",
+            "narration": "Segment three, examples and trade-offs. Looking at practical examples and trade-offs clarifies how reliability, overhead, and behavior show up in real network scenarios.",
         },
         {
-            "segment_label": "Segment 4",
-            "heading": "Segment 4: Summary & Key Takeaways",
+            "segment_label": "Segment 4 - Conclusion",
+            "heading": "Conclusion: Key Takeaways for Review",
             "bullets": [
-                "Keep the main definition and goal clear",
-                "Connect theory to concrete network examples",
-                "Review common edge cases before exams",
+                "Keep the core definition and goal clear",
+                "Connect steps to concrete network examples",
+                "Review key distinctions before exams",
             ],
-            "narration": "Segment four. To wrap up, keeping the core mechanism, practical examples, and trade-offs clear makes review straightforward.",
+            "narration": "Segment four, conclusion. To wrap up, keeping the core concept, step-by-step mechanism, and practical examples clear makes reviewing straightforward and reliable.",
         },
     ]
     return slides_en[:target_n]
@@ -341,10 +363,10 @@ def _build_slides(topic: str, lang: str, context: str) -> List[dict[str, Any]]:
             f"{SCRIPT_SYSTEM_PROMPT}\n"
             f"اللغة المطلوبة: {lang_rule}\n"
             f"الموضوع المطلوب: {topic}\n"
-            f"عدد المقاطع المطلوبة: {target_n} مقاطع منظمة حسب ثقل الموضوع.\n"
+            f"عدد المقاطع المطلوبة: {target_n} مقاطع تبدأ بمقدمة واضحة، ثم شرح وآلية وأمثلة، وتنتهي بخاتمة ممتازة.\n"
             "أعد مخرجات JSON صريحة فقط (بدون ```json) بالشكل التالي:\n"
             '{"title": "...", "lang": "' + ("ar" if is_ar else "en") + '", "slides": ['
-            '{"segment_label": "المقطع 1", "heading": "...", "bullets": ["...", "...", "..."], "narration": "..."}'
+            '{"segment_label": "المقطع 1 - مقدمة", "heading": "...", "bullets": ["...", "...", "..."], "narration": "..."}'
             "]}\n"
             f"المادة المرجعية إن وجدت:\n{(context or '')[:2500]}"
         )
@@ -388,7 +410,7 @@ def _render_slide_png(out_png: Path, topic: str, slide: dict[str, Any], idx: int
     draw.rounded_rectangle([24, 16, w - 24, h - 16], radius=14, fill=(24, 35, 56), outline=(51, 65, 85), width=2)
 
     seg_lbl = _sanitize_text(str(slide.get("segment_label") or f"المقطع {idx}"))
-    _draw_line(draw, (48, 30), f"net.AI  |  {seg_lbl}  |  {_sanitize_text(topic)[:45]}", 15, (52, 211, 153), bold=True)
+    _draw_line(draw, (48, 30), f"net.AI  |  {seg_lbl}  |  {_sanitize_text(topic)[:42]}", 15, (52, 211, 153), bold=True)
     draw.rounded_rectangle([w - 155, 24, w - 48, 52], radius=7, fill=(30, 41, 59), outline=(100, 116, 139), width=1)
     _draw_line(draw, (w - 140, 30), f"{idx} / {total}", 14, (241, 245, 249), bold=True)
 
@@ -578,8 +600,8 @@ async def health() -> dict[str, Any]:
 async def create_video_job(req: VideoRequest, x_video_secret: Optional[str] = Header(default=None)) -> dict[str, Any]:
     _check_auth(x_video_secret)
     topic = (req.topic or "").strip()
-    if not topic:
-        raise HTTPException(status_code=400, detail="Topic is required")
+    if not _is_valid_topic(topic):
+        raise HTTPException(status_code=400, detail="Unclear or random topic; video generation skipped")
     cache_key = _normalize_key(topic, req.lang)
     cache_path = CACHE_DIR / f"{cache_key}.mp4"
     if cache_path.exists() and cache_path.stat().st_size > 0:
