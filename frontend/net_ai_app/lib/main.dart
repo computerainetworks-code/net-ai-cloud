@@ -1082,6 +1082,28 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   final List<String> _attachedImagePaths = [];
   final Set<String> _showRawMermaidIds = {};
   bool _isSending = false;
+
+  bool _isTopicClearForVideo(String raw) {
+    final t = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (t.length < 2) return false;
+    final words = t.split(' ').where((w) => w.isNotEmpty).toList();
+    if (words.isEmpty) return false;
+    final hasValidToken = words.any((w) {
+      final cleaned = w.replaceAll(RegExp(r'[^\u0600-\u06FFa-zA-Z0-9-]'), '');
+      if (cleaned.length < 2) return false;
+      // رفض الكلمات العربية أو الإنجليزية العشوائية بدون حروف علة/تشكيل واضح أو مكررة بشكل غريب
+      if (RegExp(r'(.)\1{3,}').hasMatch(cleaned)) return false;
+      final isLatin = RegExp(r'^[a-zA-Z0-9-]+$').hasMatch(cleaned);
+      if (isLatin && cleaned.length >= 4 && !RegExp(r'[aeiouAEIOU]').hasMatch(cleaned)) {
+        return false;
+      }
+      return true;
+    });
+    if (!hasValidToken) return false;
+    final letterCount = RegExp(r'[\u0600-\u06FFa-zA-Z]').allMatches(t).length;
+    return letterCount >= 2;
+  }
+
   bool _isConnected = true;
 
   // تسجيل صوتي فعلي: رمادي غامق في الصمت، وأبيض أثناء الكلام
@@ -2282,6 +2304,24 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     });
     if (topic == null || topic.trim().isEmpty || !mounted) return;
     final cleanTopic = topic.trim();
+    if (!_isTopicClearForVideo(topic)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text(
+              _t(
+                'المدخل غير صحيح؛ يرجى إدخال موضوع أو سؤال صحيح لتوليد الفيديو.',
+                'Invalid input; please enter a valid topic or question to generate a video.',
+              ),
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
 
     final existing = _findExistingGeneratedVideo(cleanTopic);
     if (existing != null) {
@@ -2317,7 +2357,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               'lang': widget.isArabic ? 'ar' : 'en',
             }),
           )
-          .timeout(const Duration(seconds: 60));
+          .timeout(const Duration(seconds: 120));
       if (resp.statusCode != 200) {
         throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
       }
@@ -2328,7 +2368,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       final jobId = (data['job_id'] ?? '').toString().trim();
 
       if ((status == 'queued' || status == 'processing') && jobId.isNotEmpty) {
-        final deadline = DateTime.now().add(const Duration(minutes: 6));
+        final deadline = DateTime.now().add(const Duration(minutes: 8));
         while (DateTime.now().isBefore(deadline)) {
           if (!mounted) return;
           setState(() {
@@ -2342,15 +2382,19 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             );
           });
           await Future.delayed(const Duration(seconds: 4));
-          final stResp = await http
-              .get(Uri.parse('$kDefaultBackendUrl/video-status/$jobId'))
-              .timeout(const Duration(seconds: 25));
-          if (stResp.statusCode == 200) {
+          try {
+            final stResp = await http
+                .get(Uri.parse('$kDefaultBackendUrl/video-status/$jobId'))
+                .timeout(const Duration(seconds: 60));
+            if (stResp.statusCode == 200) {
             data = jsonDecode(utf8.decode(stResp.bodyBytes)) as Map<String, dynamic>;
             status = (data['status'] ?? '').toString().toLowerCase().trim();
             if (status == 'completed' || status == 'failed') {
               break;
             }
+          }
+          } on TimeoutException {
+            // الخادم قد يأخذ وقتاً أطول في الاستجابة؛ نواصل المتابعة ضمن المهلة الكلية
           }
         }
       }
@@ -3339,6 +3383,7 @@ Card(
                     }
                     setState(() {
                       _showVideosView = true;
+                      _showMyVideosView = false;
                       _showQuizView = false;
                     });
                   },
@@ -3359,7 +3404,10 @@ Card(
                     }
                     setState(() {
                       _showQuizView = !_showQuizView;
-                      if (_showQuizView) _showVideosView = false;
+                      if (_showQuizView) {
+                        _showMyVideosView = false;
+                        _showVideosView = false;
+                      }
                     });
                   },
                   icon: Icon(
