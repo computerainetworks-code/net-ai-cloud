@@ -14,7 +14,7 @@ import edge_tts
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from PIL import Image, ImageDraw, ImageFont
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 try:
     from google import genai
