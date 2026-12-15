@@ -216,41 +216,164 @@ _ParsedSeq? _tryParseSequence(String code) {
   return _ParsedSeq(actors: actors, steps: steps);
 }
 
-List<String> _extractFlowNodes(String code) {
+class _FlowEdge {
+  final String from;
+  final String to;
+  final String label;
+  final bool dashed;
+  const _FlowEdge({required this.from, required this.to, this.label = '', this.dashed = false});
+}
+
+class _ParsedFlow {
+  final String direction;
+  final List<String> nodes;
+  final List<_FlowEdge> edges;
+  const _ParsedFlow({required this.direction, required this.nodes, required this.edges});
+}
+
+String _preserveDiagramLabel(String raw) {
+  var s = raw.trim();
+  s = s.replaceAll(RegExp(r'^(?:flowchart|graph)\s+(?:TD|TB|LR|RL|BT)\b', caseSensitive: true), '').trim();
+  // Strip node ID only when followed by bracket/paren/brace label, keeping the inner text & numbers intact
+  final bracketMatch = RegExp(r'^[A-Za-z0-9_\-]+\s*(?:\[(.+)\]|\((.+)\)|\{(.+)\})$').firstMatch(s);
+  if (bracketMatch != null) {
+    s = (bracketMatch.group(1) ?? bracketMatch.group(2) ?? bracketMatch.group(3) ?? s).trim();
+  }
+  s = s.replaceAll(RegExp(r'^["`]|["`]$'), '').trim();
+  s = s.replaceAll(RegExp(r'\s+'), ' ');
+  return s;
+}
+
+_ParsedFlow? _tryParseFlow(String code) {
+  final rawLines = code
+      .split('\n')
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty && !l.startsWith('%%') && l.toLowerCase() != 'end')
+      .toList();
+  if (rawLines.isEmpty) return null;
+
+  var dir = 'TB';
+  final headerMatch = RegExp(r'^(?:flowchart|graph)\s+(TD|TB|LR|RL|BT)\b', caseSensitive: true)
+      .firstMatch(rawLines.first);
+  if (headerMatch != null) {
+    final d = headerMatch.group(1)!.toUpperCase();
+    dir = (d == 'LR' || d == 'RL') ? 'LR' : 'TB';
+  }
+
   final nodes = <String>[];
-  void addClean(String raw) {
-    final s = raw
-        .replaceAll(RegExp(r'\[.*?\]|\(.*?\)|\{.*?\}'), '')
-        .replaceAll(RegExp(r'["`]'), '')
-        .trim();
-    if (s.isNotEmpty && !nodes.contains(s)) {
-      nodes.add(s);
+  final edges = <_FlowEdge>[];
+  void addNode(String n) {
+    if (n.isNotEmpty && !nodes.contains(n)) nodes.add(n);
+  }
+
+  for (final line in rawLines) {
+    if (RegExp(r'^(?:flowchart|graph|sequenceDiagram|autonumber|participant|subgraph)\b', caseSensitive: true)
+        .hasMatch(line)) {
+      continue;
+    }
+    final edgeMatch = RegExp(r'^(.+?)\s*(-->|---|==>|-\.->)\s*(?:\|([^|]+)\|\s*)?(.+)$')
+        .firstMatch(line);
+    if (edgeMatch != null) {
+      final a = _preserveDiagramLabel(edgeMatch.group(1)!);
+      final arrow = edgeMatch.group(2)!;
+      final lbl = (edgeMatch.group(3) ?? '').trim();
+      final b = _preserveDiagramLabel(edgeMatch.group(4)!);
+      addNode(a);
+      addNode(b);
+      if (a.isNotEmpty && b.isNotEmpty) {
+        edges.add(_FlowEdge(from: a, to: b, label: lbl, dashed: arrow.contains('-.')));
+      }
+    } else {
+      addNode(_preserveDiagramLabel(line));
     }
   }
 
-  for (final rawLine in code.split('\n')) {
-    final line = rawLine.trim();
-    if (line.isEmpty ||
-        line.startsWith('%%') ||
-        line.startsWith('flowchart') ||
-        line.startsWith('graph') ||
-        line.startsWith('sequenceDiagram') ||
-        line.startsWith('end')) {
-      continue;
+  if (nodes.isEmpty) return null;
+  return _ParsedFlow(direction: dir, nodes: nodes, edges: edges);
+}
+
+class _NetworkFlowPainter extends CustomPainter {
+  final _ParsedFlow flow;
+  final bool isDark;
+
+  _NetworkFlowPainter({required this.flow, required this.isDark});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fill = isDark ? const Color(0xFF152530) : Colors.white;
+    final accent = isDark ? const Color(0xFF2DD4BF) : const Color(0xFF0F766E);
+    final fg = isDark ? const Color(0xFFE6EDF3) : const Color(0xFF0F172A);
+    final linePaint = Paint()
+      ..color = isDark ? const Color(0xFF94A3B8) : const Color(0xFF334155)
+      ..strokeWidth = 1.6
+      ..style = PaintingStyle.stroke;
+
+    final count = flow.nodes.length;
+    const padX = 14.0;
+    const padY = 16.0;
+    const boxH = 40.0;
+    const gapY = 36.0;
+    final boxW = (size.width - padX * 2).clamp(120.0, 520.0);
+    final centerX = size.width / 2;
+
+    final positions = <String, Offset>{};
+    for (var i = 0; i < count; i++) {
+      final cy = padY + boxH / 2 + i * (boxH + gapY);
+      final n = flow.nodes[i];
+      positions[n] = Offset(centerX, cy);
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(centerX, cy), width: boxW, height: boxH),
+        const Radius.circular(8),
+      );
+      canvas.drawRRect(rect, Paint()..color = fill);
+      canvas.drawRRect(rect, Paint()..color = accent..strokeWidth = 1.5..style = PaintingStyle.stroke);
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: n,
+          style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 2,
+        ellipsis: '...',
+      )..layout(maxWidth: boxW - 16);
+      tp.paint(canvas, Offset(centerX - tp.width / 2, cy - tp.height / 2));
     }
-    final m = RegExp(r'^(.+?)\s*(?:-->|---|==>|->>|-->>|-\.->)\s*(?:\|[^|]+\|\s*)?(.+)$')
-        .firstMatch(line);
-    if (m != null) {
-      addClean(m.group(1)!);
-      var right = m.group(2)!;
-      final colon = right.indexOf(':');
-      if (colon > 0 && colon < 20) right = right.substring(0, colon);
-      addClean(right);
-    } else {
-      addClean(line);
+
+    for (final e in flow.edges) {
+      final p1 = positions[e.from];
+      final p2 = positions[e.to];
+      if (p1 == null || p2 == null) continue;
+      final startY = p2.dy >= p1.dy ? p1.dy + boxH / 2 : p1.dy - boxH / 2;
+      final endY = p2.dy >= p1.dy ? p2.dy - boxH / 2 : p2.dy + boxH / 2;
+      canvas.drawLine(Offset(centerX, startY), Offset(centerX, endY), linePaint);
+      final dirSign = endY >= startY ? 1.0 : -1.0;
+      canvas.drawLine(Offset(centerX, endY), Offset(centerX - 6, endY - 6 * dirSign), linePaint);
+      canvas.drawLine(Offset(centerX, endY), Offset(centerX + 6, endY - 6 * dirSign), linePaint);
+
+      if (e.label.isNotEmpty) {
+        final lp = TextPainter(
+          text: TextSpan(
+            text: e.label,
+            style: TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.bold),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '...',
+        )..layout(maxWidth: boxW - 24);
+        lp.paint(canvas, Offset(centerX + 10, (startY + endY) / 2 - lp.height / 2));
+      }
     }
   }
-  return nodes;
+
+  @override
+  bool shouldRepaint(covariant _NetworkFlowPainter oldDelegate) =>
+      oldDelegate.flow != flow || oldDelegate.isDark != isDark;
+}
+
+List<String> _extractFlowNodes(String code) {
+  final parsed = _tryParseFlow(code);
+  return parsed?.nodes ?? const <String>[];
 }
 
 class _SequenceDiagramPainter extends CustomPainter {
@@ -1116,6 +1239,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
   // حالة صفحة الكويزات والفيديوهات
   bool _showMyVideosView = false;
+  bool _showArabicSubtitle = true;
+  String _currentArabicSubtitle = '';
   bool _isGeneratingVideo = false;
   static const String _myVideosPrefKey = 'net_ai_my_generated_videos_v1';
   List<Map<String, String>> _myGeneratedVideos = [];
@@ -2068,28 +2193,36 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     if (!mounted) return;
     setState(() {
       _isPreparingVideo = true;
-// silent waiting while preparing lecture video
+      _videoStatusMessage = _t(
+        'جاري تجهيز الفيديو ($title)...',
+        'Preparing video ($title)...',
+      );
     });
 
     try {
-      String mediaTarget = _streamUrlCache[url] ?? '';
-      if (mediaTarget.isEmpty) {
-        final ytdlpBin = await _resolveYtDlpExecutable();
-        if (ytdlpBin != null) {
-          // Request a muxed audio+video stream first so audio never drops
+      String mediaTarget = (_streamUrlCache[url] ?? '').trim();
+      final ytdlpBin = mediaTarget.isEmpty ? await _resolveYtDlpExecutable() : null;
+
+      if (mediaTarget.isEmpty && ytdlpBin != null) {
+        try {
           final res = await Process.run(
             ytdlpBin,
             [
               '--no-playlist',
               '--no-warnings',
+              '--no-check-formats',
               '--socket-timeout',
-              '8',
+              '2',
+              '--retries',
+              '0',
+              '--extractor-args',
+              'youtube:player_client=android,web',
               '-f',
               'best[height<=720][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best[height<=720]/best',
               '-g',
               url,
             ],
-          ).timeout(const Duration(seconds: 120));
+          ).timeout(const Duration(seconds: 3));
 
           if (res.exitCode == 0) {
             final lines = res.stdout
@@ -2103,6 +2236,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               _streamUrlCache[url] = mediaTarget;
             }
           }
+        } catch (_) {
+          // Proceed immediately to player within strict time budget
         }
       }
 
@@ -2111,19 +2246,25 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
 
       MediaKit.ensureInitialized();
-      final player = Player(configuration: const PlayerConfiguration(vo: 'gpu'));
+      final player = Player(configuration: const PlayerConfiguration(vo: 'libmpv'));
       final videoCtrl = VideoController(
         player,
         configuration: const VideoControllerConfiguration(
           enableHardwareAcceleration: false,
         ),
       );
+
       try {
         final np = player.platform as dynamic;
-        await np.setProperty('scale', 'ewa_lanczossharp');
-        await np.setProperty('cscale', 'ewa_lanczossharp');
-        await np.setProperty('dscale', 'mitchell');
-        await np.setProperty('correct-downscaling', 'yes');
+        await np.setProperty('cache', 'yes');
+        await np.setProperty('cache-secs', '18');
+        await np.setProperty('demuxer-max-bytes', '67108864');
+        await np.setProperty('demuxer-max-back-bytes', '16777216');
+        await np.setProperty('scale', 'bilinear');
+        await np.setProperty('cscale', 'bilinear');
+        await np.setProperty('dscale', 'bilinear');
+        await np.setProperty('video-sync', 'audio');
+        await np.setProperty('framedrop', 'vo');
         await np.setProperty('mute', 'no');
         await np.setProperty('volume', '100');
         await np.setProperty('ytdl', 'yes');
@@ -2160,7 +2301,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         }
       });
 
-      await player.open(Media(mediaTarget), play: true);
+      await player.open(Media(mediaTarget), play: true).timeout(const Duration(seconds: 5));
       try {
         await player.setVolume(100);
         await player.setAudioTrack(AudioTrack.auto());
@@ -2187,8 +2328,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       setState(() {
         _isPreparingVideo = false;
         _videoStatusMessage = _t(
-          'تعذر تشغيل الفيديو: $e',
-          'Could not play video: $e',
+          'تعذر تشغيل الفيديو خلال الوقت المحدد: $e',
+          'Could not start video within time limit: $e',
         );
       });
     }
@@ -2996,7 +3137,7 @@ void _playSoftAlertChime() {
     if (target.isEmpty) return;
     final topic = (item['topic'] ?? 'Generated Video').trim();
     await _stopCurrentVideoPlayback();
-    final player = Player(configuration: const PlayerConfiguration(vo: 'gpu'));
+    final player = Player(configuration: const PlayerConfiguration(vo: 'libmpv'));
     final ctrl = VideoController(player);
     setState(() {
       _mkPlayer = player;
@@ -3051,7 +3192,42 @@ void _playSoftAlertChime() {
         child: Stack(
           children: [
             Positioned.fill(
-              child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
+              child: Column(
+                            children: [
+                              Expanded(
+                                child: Container(
+                                  color: Colors.black,
+                                  child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
+                                ),
+                              ),
+                              Container(
+                                width: double.infinity,
+                                color: Colors.black87,
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: (_showArabicSubtitle && _currentArabicSubtitle.isNotEmpty)
+                                          ? Directionality(
+                                              textDirection: TextDirection.rtl,
+                                              child: Text(
+                                                _currentArabicSubtitle,
+                                                style: const TextStyle(color: Colors.amberAccent, fontSize: 13.5, height: 1.4),
+                                                textAlign: TextAlign.right,
+                                              ),
+                                            )
+                                          : const SizedBox.shrink(),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: () => setState(() => _showArabicSubtitle = !_showArabicSubtitle),
+                                      icon: Icon(_showArabicSubtitle ? Icons.subtitles : Icons.subtitles_off, size: 16),
+                                      label: Text(_showArabicSubtitle ? 'AR On' : 'AR Off'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
             ),
             Positioned(
               top: 10,
@@ -3951,7 +4127,8 @@ Card(
   }) {
     final showRaw = _showRawMermaidIds.contains(cardKey);
     final seq = _tryParseSequence(code);
-    final flowNodes = seq == null ? _extractFlowNodes(code) : <String>[];
+    final flow = seq == null ? _tryParseFlow(code) : null;
+    final flowNodes = (seq == null && flow == null) ? _extractFlowNodes(code) : <String>[];
 
     return Container(
       margin: const EdgeInsets.only(top: 10, bottom: 4),
@@ -4018,6 +4195,20 @@ Card(
               child: CustomPaint(
                 size: Size.infinite,
                 painter: _SequenceDiagramPainter(seq: seq, isDark: isDark),
+              ),
+            )
+          else if (!showRaw && flow != null)
+            Container(
+              height: (36.0 + flow.nodes.length * 76.0).clamp(140.0, 440.0),
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF0C1318) : const Color(0xFFFAFCFC),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: isDark ? Colors.white10 : Colors.black12),
+              ),
+              child: CustomPaint(
+                size: Size.infinite,
+                painter: _NetworkFlowPainter(flow: flow, isDark: isDark),
               ),
             )
           else if (!showRaw && flowNodes.isNotEmpty)

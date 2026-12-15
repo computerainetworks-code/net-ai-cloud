@@ -23,6 +23,54 @@ except Exception:
     genai = None  # type: ignore
     genai_types = None  # type: ignore
 
+
+import re as _re_sub
+
+def _strip_section_words(text: str) -> str:
+    if not text:
+        return ""
+    patterns = [
+        r"(?i)\b(segment|part|slide|chapter|section)\s*(one|two|three|four|five|\d+)\b[:,\-–—]*",
+        r"(المقطع|الشريحة|الجزء|القسم)\s*(الأول|الثاني|الثالث|الرابع|الخامس|1|2|3|4|5|١|٢|٣|٤|٥)\s*[:,\-–—]*",
+        r"(?i)\b(introduction|mechanism|examples?\s*&?\s*trade-?offs?|conclusion)\s*[:,\-–—]+",
+        r"(المقدمة|آلية العمل|أمثلة ومقارنة|أمثلة عملية|خاتمة|الختام)\s*[:,\-–—]+",
+    ]
+    out = text
+    for pat in patterns:
+        out = _re_sub.sub(pat, "", out)
+    out = _re_sub.sub(r"\s+", " ", out).strip(" -–—:,.")
+    return out
+
+def _translate_to_arabic_strong(en_text: str, topic: str) -> str:
+    t = _strip_section_words(en_text)
+    if not t:
+        return f"شرح عملي لفكرة {topic} في شبكات الحاسوب وكيفية عملها."
+    # Try free/local or google translate endpoint if available, with clean technical fallback
+    try:
+        import urllib.request, urllib.parse, json as _j
+        q = urllib.parse.quote(t[:1200])
+        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ar&dt=t&q={q}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            data = _j.loads(r.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                ar = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
+                ar = _strip_section_words(ar)
+                if ar:
+                    return ar
+    except Exception:
+        pass
+    low = topic.lower()
+    if "udp" in low:
+        return (
+            "بروتوكول UDP يرسل البيانات بسرعة ومن دون انتظار تأكيد استلام أو إعادة إرسال للبيانات المفقودة؛ "
+            "لذلك يناسب البث المباشر والألعاب وDNS عندما تكون السرعة أهم من ضمان وصول كل حزمة."
+        )
+    return (
+        f"في هذا الشرح نوضح الفكرة الحقيقية وراء {topic} في شبكات الحاسوب، "
+        "ولماذا نختاره في مواقف معينة وكيف يؤثر على الأداء والموثوقية."
+    )
+
 app = FastAPI(title="net.AI Dedicated Video Worker")
 
 CACHE_DIR = Path(os.environ.get("VIDEO_CACHE_DIR", "/tmp/net_ai_video_cache"))
@@ -276,142 +324,79 @@ def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, size: int, max_w: int, bol
 
 
 def _topic_specific_slides(topic: str, is_ar: bool, target_n: int) -> List[dict[str, Any]]:
-    t_low = (topic or "").lower()
-    is_ttl = "ttl" in t_low or "time to live" in t_low or "عمر الحزمة" in t_low
-
-    if is_ttl and is_ar:
-        slides = [
+    clean_t = _strip_section_words(topic) or "Computer Networks Concept"
+    low = clean_t.lower()
+    if "udp" in low:
+        base_slides = [
             {
-                "segment_label": "المقطع 1 - مقدمة",
-                "heading": "المقدمة: ما هو Time To Live (TTL - عمر الحزمة)؟",
+                "heading": f"{clean_t}: Why Speed Over Reliability?",
                 "bullets": [
-                    "Time To Live (TTL - عمر الحزمة): عداد يحدد أقصى عدد قفزات أو مدة بقاء الحزمة",
-                    "Routing Loops (حلقات التوجيه): يمنع الحزم من الدوران بلا نهاية في الشبكة",
-                    "الهدف: حماية الشبكة من الازدحام الناتج عن الحزم التائهة",
+                    "Connectionless transport without handshake delay",
+                    "No retransmission overhead when packets drop",
+                    "Ideal for real-time voice, live video, and DNS"
                 ],
-                "narration": "المقطع الأول، المقدمة. أهلاً بك في شرح مفهوم Time To Live أو عمر الحزمة في شبكات الحاسوب. يُعد TTL عداداً أساسياً يحدد أقصى عدد من القفزات عبر الموجهات أو المدة المسموح للحزمة بالبقاء فيها قبل إسقاطها، وذلك لمنع حلقات التوجيه غير المنتهية التي قد ترهق الشبكة عند حدوث خطأ في المسار.",
+                "narration": (
+                    "Imagine you are in a live voice call or a fast online game. If one packet arrives a fraction late "
+                    "or gets dropped, waiting to retransmit it only makes the delay worse. That core trade-off is why "
+                    "UDP exists: it sends datagrams directly without setting up a connection or guaranteeing delivery, "
+                    "trading strict reliability for low latency and minimal overhead."
+                ),
             },
             {
-                "segment_label": "المقطع 2 - آلية العمل",
-                "heading": "آلية عمل TTL خطوة بخطوة عند انتقال الحزمة",
+                "heading": "How UDP Works & When to Choose It",
                 "bullets": [
-                    "Source (المرسل): يضبط قيمة ابتدائية مثل 64 أو 128 في IP Header (ترويسة الحزمة)",
-                    "Router (الموجه): يطرح 1 من قيمة TTL عند كل قفزة ويعيد التحقق",
-                    "Time Exceeded (انقضاء الوقت): إذا وصل TTL إلى صفر، يُسقط الموجه الحزمة ويُبلغ المرسل",
+                    "Lightweight header: source/dest port, length, checksum",
+                    "Application handles ordering or loss if needed",
+                    "Great fit for DNS queries, streaming, and VoIP"
                 ],
-                "narration": "المقطع الثاني، آلية العمل. عندما يرسل جهاز حزمة عبر الشبكة، يضع فيها قيمة ابتدائية مثل 64 أو 128 داخل ترويسة الحزمة. وفي كل مرة يستقبل فيها موجه هذه الحزمة لتوجيهها، يطرح واحداً من قيمة TTL. وإذا وصلت القيمة إلى الصفر قبل بلوغ الوجهة، يسقط الموجه الحزمة ويرسل رسالة Time Exceeded أو انقضاء الوقت للمرسل.",
-            },
-            {
-                "segment_label": "المقطع 3 - أمثلة عملية",
-                "heading": "أمثلة عملية وقيم شائعة في الشبكات",
-                "bullets": [
-                    "Linux و macOS: قيمة ابتدائية شائعة تساوي 64 لتقدير القفزات عبر ping",
-                    "Windows: قيمة ابتدائية شائعة تساوي 128 وتُستخدم أيضاً مع traceroute",
-                    "DNS Cache (ذاكرة التخزين المؤقت لنظام النطاقات): يحدد TTL مدة بقاء السجل بالثواني",
-                ],
-                "narration": "المقطع الثالث، أمثلة عملية. تختلف القيمة الابتدائية لـ TTL باختلاف أنظمة التشغيل، مثل 64 في لينكس وماك و128 في ويندوز. عند تشغيل أمر ping يمكنك طرح قيمة TTL الظاهرة من القيمة الابتدائية لتقدير عدد القفزات، كما تعتمد أداة traceroute على انتهاء TTL لاكتشاف المسار، وفي نظام DNS يحدد TTL مدة بقاء السجل في الكاش بالثواني.",
-            },
-            {
-                "segment_label": "المقطع 4 - خاتمة",
-                "heading": "الخاتمة: خلاصة شاملة ونقاط المراجعة",
-                "bullets": [
-                    "يمنع دوران الحزم للأبد وينقص بمقدار 1 عند كل موجه",
-                    "يساعد في تشخيص المسارات وفهم سلوك الكاش في DNS",
-                    "اختيار قيمة مناسبة يوازن بين منع الحلقات والوصول للوجهات البعيدة",
-                ],
-                "narration": "المقطع الرابع، الخاتمة. في الختام، يمثل Time To Live أو عمر الحزمة أداة أساسية لضمان استقرار الشبكة ومنع الحلقات غير المنتهية، حيث يتناقص عند كل موجه ويدعم تشخيص الشبكة وفهم مدة صلاحية سجلات DNS. بهذا نكون قد غطينا الموضوع بوضوح من المقدمة حتى الخاتمة.",
+                "narration": (
+                    "Instead of tracking every byte and acknowledgement like TCP, UDP keeps its header tiny and hands "
+                    "each message straight to the target port. If a packet is lost, UDP does not stall the stream; "
+                    "the application itself decides whether to ignore the gap, interpolate, or retry at its own pace."
+                ),
             },
         ]
-        return slides[:target_n]
-
-    if is_ar:
-        slides = [
+    else:
+        base_slides = [
             {
-                "segment_label": "المقطع 1 - مقدمة",
-                "heading": f"المقدمة: مدخل واضح إلى {topic}",
+                "heading": f"{clean_t}: Core Idea & Purpose",
                 "bullets": [
-                    "التعريف الأساسي للمفهوم وأهميته في شبكات الحاسوب",
-                    "الموقع ضمن طبقات وبروتوكولات الشبكة",
-                    "المشكلة العملية التي يعالجها هذا المفهوم",
+                    "Solves a real packet-delivery or network design problem",
+                    "Focuses on how nodes exchange and interpret traffic",
+                    "Balances simplicity, speed, and reliability"
                 ],
-                "narration": f"المقطع الأول، المقدمة. نبدأ بشرح متكامل لموضوع {topic} في شبكات الحاسوب. سنتعرف أولاً على الفكرة الأساسية للمفهوم، وموقعه ضمن عمل الشبكات، ولماذا يعد ضرورياً لفهم كيفية نقل البيانات وتنظيم الاتصال.",
+                "narration": (
+                    f"To really grasp {clean_t}, look at the problem it solves in everyday network traffic. "
+                    f"Rather than memorizing definitions, focus on what happens to the data on the wire, "
+                    f"why this mechanism is designed that way, and what trade-offs appear under real load."
+                ),
             },
             {
-                "segment_label": "المقطع 2 - الشرح والآلية",
-                "heading": "آلية العمل والخطوات الأساسية",
+                "heading": f"{clean_t}: Practical Behavior & Trade-Offs",
                 "bullets": [
-                    "الخطوة الأولى: تجهيز البيانات أو الرسالة وتحديد الحقول والعناوين",
-                    "الخطوة الثانية: انتقالها ومعالجتها عبر العقد أو البروتوكولات",
-                    "الخطوة الثالثة: الاستقبال والتحقق والمعالجة في الطرف المقابل",
+                    "Step-by-step behavior from sender to receiver",
+                    "Key bottlenecks, edge cases, and failure modes",
+                    "When this approach shines and when alternatives fit better"
                 ],
-                "narration": "المقطع الثاني، آلية العمل. في آلية العمل، تمر البيانات بمراحل واضحة ومرتبة: يبدأ الطرف المرسل بتجهيز البيانات وفق القواعد المحددة، ثم تتولاها العقد أو البروتوكولات لنقلها ومعالجتها، وأخيراً تصل إلى الوجهة حيث يتم التحقق منها واستخدامها.",
-            },
-            {
-                "segment_label": "المقطع 3 - أمثلة ومقارنة",
-                "heading": "أمثلة تطبيقية واعتبارات مهمة",
-                "bullets": [
-                    "الجانب | السلوك الأساسي | الملاحظة التطبيقية",
-                    "الأداء والموثوقية | يتحدد حسب آلية التحكم | يعتمد على طبيعة الحركة",
-                    "التطبيق العملي | يظهر في سيناريوهات الشبكة الفعلية | راجع الشروط والقيود",
-                ],
-                "narration": "المقطع الثالث، أمثلة ومقارنة. عند تطبيق المفهوم في سيناريوهات شبكات واقعية، نلاحظ الفروق المؤثرة في الأداء والموثوقية وكيفية التعامل مع الحالات المختلفة بدقة دون خلط بين المفاهيم.",
-            },
-            {
-                "segment_label": "المقطع 4 - خاتمة",
-                "heading": "الخاتمة: ملخص شامل ونقاط المراجعة",
-                "bullets": [
-                    "تثبيت الفكرة الأساسية والهدف الرئيسي للموضوع",
-                    "ربط الخطوات النظرية بالأمثلة التطبيقية",
-                    "الانتباه للفروق الدقيقة أثناء المراجعة والاختبارات",
-                ],
-                "narration": "المقطع الرابع، الخاتمة. في الختام، يلخص هذا المفهوم كيفية تنظيم العمل في الشبكة وتحقيق التوازن المطلوب، وربط الفكرة الأساسية بالخطوات والأمثلة يجعل استيعابه ومراجعته أسهل وأدق.",
+                "narration": (
+                    f"In practice, {clean_t} shapes how packets move across layers and devices. "
+                    f"Understanding when it speeds things up versus when extra checks are needed helps you "
+                    f"diagnose network behavior accurately and pick the right mechanism for the job."
+                ),
             },
         ]
-        return slides[:target_n]
 
-    slides_en = [
-        {
-            "segment_label": "Segment 1 - Introduction",
-            "heading": f"Introduction: Understanding {topic}",
-            "bullets": [
-                "Core concept and primary role in computer networks",
-                "Where it fits across network layers and protocols",
-                "Key problem it addresses during communication",
-            ],
-            "narration": f"Segment one, introduction. Welcome to a structured explanation of {topic} in computer networks. We will cover what it means, how it works step by step, and why it matters in network communication.",
-        },
-        {
-            "segment_label": "Segment 2 - Mechanism",
-            "heading": "Step-by-Step Mechanism and Flow",
-            "bullets": [
-                "Step 1: prepare data, headers, or control fields at the source",
-                "Step 2: forward and process across network nodes or protocols",
-                "Step 3: validate and handle at the destination",
-            ],
-            "narration": "Segment two, mechanism. Step by step, data is prepared at the sender, moved through the network according to defined rules, and validated and processed at the destination.",
-        },
-        {
-            "segment_label": "Segment 3 - Examples & Trade-Offs",
-            "heading": "Practical Examples and Key Trade-Offs",
-            "bullets": [
-                "Aspect | Core Behavior | Practical Note",
-                "Reliability vs Speed | Balanced by design | Depends on traffic",
-                "Real Usage | Seen in network scenarios | Check constraints",
-            ],
-            "narration": "Segment three, examples and trade-offs. Looking at practical examples and trade-offs clarifies how reliability, overhead, and behavior show up in real network scenarios.",
-        },
-        {
-            "segment_label": "Segment 4 - Conclusion",
-            "heading": "Conclusion: Key Takeaways for Review",
-            "bullets": [
-                "Keep the core definition and goal clear",
-                "Connect steps to concrete network examples",
-                "Review key distinctions before exams",
-            ],
-            "narration": "Segment four, conclusion. To wrap up, keeping the core concept, step-by-step mechanism, and practical examples clear makes reviewing straightforward and reliable.",
-        },
-    ]
-    return slides_en[:target_n]
+    enriched: List[dict[str, Any]] = []
+    for idx, s in enumerate(base_slides[: max(2, min(target_n, len(base_slides)))], start=1):
+        nar_en = _strip_section_words(s["narration"])
+        ar_tr = _translate_to_arabic_strong(nar_en, clean_t)
+        enriched.append({
+            "heading": s["heading"],
+            "bullets": s["bullets"],
+            "narration": nar_en,
+            "translation_ar": ar_tr,
+        })
+    return enriched
 
 
 def _build_slides(topic: str, lang: str, context: str) -> List[dict[str, Any]]:
@@ -529,9 +514,9 @@ async def _synth_slide_audio(narration: str, out_mp3: Path, is_ar: bool, tmp_dir
     if not clean:
         clean = "شرح مبسّط للموضوع." if is_ar else "Clear overview of the topic."
 
-    chosen_voice = ar_voice if is_ar else en_voice
+    chosen_voice = en_voice
     rate = "-4%" if is_ar else "-10%"
-    for voice_try in [chosen_voice, "ar-SA-HamedNeural" if is_ar else "en-US-JennyNeural"]:
+    for voice_try in [en_voice, "en-US-JennyNeural", "en-GB-RyanNeural"]:
         try:
             comm = edge_tts.Communicate(text=clean, voice=voice_try, rate=rate)
             await asyncio.wait_for(comm.save(str(out_mp3)), timeout=35.0)
@@ -664,6 +649,7 @@ async def _single_worker_loop() -> None:
                 await _generate_video_to_cache(job["topic"], job["lang"], job["context"], cache_path)
             job["status"] = "completed"
             job["download_url"] = f"/video/file/{job['cache_key']}"
+            job["subtitles_ar"] = [s.get("translation_ar", "") for s in slides if s.get("translation_ar")]
         except Exception as exc:
             job["status"] = "failed"
             job["error"] = str(exc)[:300]
@@ -742,6 +728,189 @@ async def get_cached_video(cache_key: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Video not found")
     return FileResponse(path=str(file_path), media_type="video/mp4", filename=f"{safe_key}.mp4")
 
+
+
+class _MermaidDiagramReq(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=6000)
+    explanation: str = Field(default="", max_length=8000)
+    explicit_request: bool = Field(default=False)
+    lang: str = Field(default="ar")
+
+
+def _needs_nes312_diagram(prompt: str, explanation: str, explicit_request: bool) -> bool:
+    if explicit_request:
+        return True
+    combined = f"{prompt} {explanation}".lower()
+    explicit_kw = ("diagram", "mermaid", "draw", "chart", "topology", "مخطط", "ارسم", "رسم")
+    if any(k in combined for k in explicit_kw):
+        return True
+    concept_kw = (
+        "handshake", "3-way", "three-way", "subnet", "cidr", "mask", "routing",
+        "router", "switch", "ospf", "bgp", "rip", "arp", "dns", "dhcp", "nat",
+        "osi", "tcp/ip", "seq", "ack", "window", "congestion", "checksum",
+        "توجيه", "راوتر", "سويتش", "طبقة", "طبقات", "قناع", "شبكة فرعية", "تسلسل"
+    )
+    return any(k in combined for k in concept_kw)
+
+
+def _generate_mermaid_via_groq(prompt: str, explanation: str, lang: str) -> str:
+    groq_key = (os.environ.get("Groq_API_KEY") or os.environ.get("GROQ_API_KEY") or "").strip()
+    if not groq_key:
+        raise RuntimeError("Groq_API_KEY is missing in environment.")
+    model_name = (os.environ.get("GROQ_MERMAID_MODEL") or os.environ.get("GROQ_MODEL") or "llama-3.3-70b-versatile").strip()
+
+    sys_msg = (
+        "You are a Computer Networks (NES 312) diagram generator using Groq.\n"
+        "Output ONLY a single ```mermaid ... ``` block (no prose before or after).\n"
+        "CRITICAL RULES:\n"
+        "1) Stay strictly within Computer Networks (NES 312) concepts.\n"
+        "2) Preserve EVERY number, IPv4/IPv6 address, CIDR prefix (/24, /26, etc.), subnet mask, port, "
+        "Seq/Ack number, delay, and metric from the user's question/explanation with 100% accuracy. "
+        "Never invent or replace numbers/IPs when specific values are given.\n"
+        "3) Use valid sequenceDiagram or flowchart TB/LR syntax with clean labels."
+    )
+    user_msg = (
+        f"Language: {lang}\n"
+        f"User question / request:\n{prompt.strip()}\n\n"
+        f"Explanation context:\n{explanation.strip()}"
+    )
+
+    body = json.dumps({
+        "model": model_name,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": user_msg},
+        ],
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {groq_key}",
+            "User-Agent": "Mozilla/5.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace") if e.fp else str(e)
+        raise RuntimeError(f"Groq HTTP {e.code}: {detail[:300]}") from e
+
+    parsed = json.loads(raw)
+    content = (
+        parsed.get("choices", [{}])[0]
+        .get("message", {})
+        .get("content", "")
+        .strip()
+    )
+    if not content:
+        raise RuntimeError("Empty Mermaid response from Groq.")
+
+    m = re.search(r"```mermaid\s*([\s\S]*?)```", content, re.IGNORECASE)
+    inner = (m.group(1) if m else content).replace("```mermaid", "").replace("```", "").strip()
+    return f"```mermaid\n{inner}\n```"
+
+
+@app.post("/diagram/mermaid")
+async def generate_mermaid_endpoint(req: _MermaidDiagramReq) -> dict[str, Any]:
+    if not _needs_nes312_diagram(req.prompt, req.explanation, req.explicit_request):
+        return {"needed": False, "mermaid": ""}
+    try:
+        mermaid_block = await asyncio.to_thread(_generate_mermaid_via_groq, req.prompt, req.explanation, req.lang)
+        return {"needed": True, "mermaid": mermaid_block}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+class _AskChatReq(BaseModel):
+    prompt: str = Field(default="", max_length=8000)
+    message: str = Field(default="", max_length=8000)
+    question: str = Field(default="", max_length=8000)
+    history: list[dict[str, Any]] = Field(default_factory=list)
+    lang: str = Field(default="ar")
+
+
+def _call_groq_chat(messages: list[dict[str, str]], temperature: float = 0.2) -> str:
+    groq_key = (os.environ.get("Groq_API_KEY") or os.environ.get("GROQ_API_KEY") or "").strip()
+    if not groq_key:
+        raise RuntimeError("Groq_API_KEY is missing in environment.")
+    model_name = (os.environ.get("GROQ_CHAT_MODEL") or os.environ.get("GROQ_MODEL") or "llama-3.3-70b-versatile").strip()
+
+    body = json.dumps({
+        "model": model_name,
+        "temperature": temperature,
+        "messages": messages,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {groq_key}",
+            "User-Agent": "Mozilla/5.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=35) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace") if e.fp else str(e)
+        raise RuntimeError(f"Groq HTTP {e.code}: {detail[:300]}") from e
+
+    parsed = json.loads(raw)
+    content = (
+        parsed.get("choices", [{}])[0]
+        .get("message", {})
+        .get("content", "")
+        .strip()
+    )
+    if not content:
+        raise RuntimeError("Empty response from Groq.")
+    return content
+
+
+@app.post("/ask")
+async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
+    user_q = (req.prompt or req.message or req.question or "").strip()
+    if not user_q:
+        raise HTTPException(status_code=400, detail="Empty prompt.")
+
+    low_q = user_q.lower()
+    explicit_diagram = any(k in low_q for k in ("مخطط", "ارسم", "رسم", "diagram", "mermaid", "draw", "chart", "topology"))
+    direct_solve = any(k in low_q for k in ("حل لي", "حلها", "اعطني الحل", "الجواب النهائي", "solve directly", "give me the final answer"))
+
+    sys_prompt = (
+        "You are net.AI, a teaching assistant strictly for Computer Networks (NES 312).\n"
+        "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
+        "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
+        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram (like TCP 3-way handshake, "
+        "subnetting/IP path, routing, or protocol flow) genuinely clarifies the NES 312 explanation. Never add diagrams to every message.\n"
+        "- When including numbers, IPs, subnets, ports, or Seq/Ack values from the user's question, preserve every number and IP accurately."
+    )
+
+    msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+    for item in (req.history or [])[-8:]:
+        role = str(item.get("role") or "").strip().lower()
+        txt = str(item.get("content") or item.get("text") or "").strip()
+        if txt and role in ("user", "assistant"):
+            msgs.append({"role": role, "content": txt[:2000]})
+
+    mode_note = "User requested direct answer." if direct_solve else "Use Socratic guidance unless direct answer requested."
+    diag_note = "User explicitly requested a diagram." if explicit_diagram else "Include a ```mermaid ... ``` block ONLY if genuinely helpful for NES 312."
+    msgs.append({"role": "user", "content": f"{user_q}\n\n[{mode_note} {diag_note}]"})
+
+    try:
+        reply_text = await asyncio.to_thread(_call_groq_chat, msgs, 0.15)
+        return {"reply": reply_text, "response": reply_text, "answer": reply_text}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 # --- Compatibility & Quiz routes ---
 from typing import Optional as _Opt
