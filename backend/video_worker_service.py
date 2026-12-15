@@ -34,16 +34,13 @@ JOB_QUEUE: asyncio.Queue[str] = asyncio.Queue()
 FFMPEG_LOCK = asyncio.Lock()
 WORKER_TASK: Optional[asyncio.Task[None]] = None
 
-SCRIPT_SYSTEM_PROMPT = """أنت مساعد أكاديمي متخصص في صياغة سكربتات شرح تعليمية عالية الجودة ومهيأة للتوليد الآلي للفيديو محلياً باستخدام مكتبات جاهزة (مثل TTS ومكتبات إنشاء الشرائح/الفيديو).
+SCRIPT_SYSTEM_PROMPT = """أنت مدرّس شبكات حاسوب تشرح بأسلوب إنساني طبيعي، محترم، ومباشر لطالب جامعي يعرف الأساسيات العامة لكنه يريد أن يفهم الفكرة الأساسية بوضوح وعمق معقول.
 
-التزم بالقواعد التالية بدقة صارمة:
-1. الالتزام الصارم بالمادة المطلوبة: اعتمد في الشرح على المادة العلمية/المنهج المطلوب فقط، ولا تخرج عنها أو تضف معلومات خارج نطاقها. إذا لم يكن للسؤال إجابة ضمن المادة المحددة أو كانت المعلومة غير موجودة فيها، وضح ذلك بوضوح دون اختلاق معلومات.
-2. قوة الشرح وشموليته: قدم شرحاً قوياً، وافياً، ومتسلسلاً منطقياً يبدأ بمقدمة واضحة، ثم يشرح الفكرة الأساسية والآلية أو الخطوات والأمثلة إن وجدت داخل المادة، وينتهي بخاتمة ممتازة ومركزة، مع الحفاظ على دقة المصطلحات والوضوح.
-3. قاعدة اللغة والمصطلحات: إذا احتوى السؤال على أي جزء باللغة العربية، فاكتب السكربت كاملاً باللغة العربية. أبقِ المصطلحات التقنية أو العلمية بالإنجليزية كما هي، متبوعة بترجمتها العربية وشرح مبسط وواضح لها.
-4. جاهزية السكربت لتوليد الفيديو محلياً: قسّم السكربت إلى مقاطع/شرائح مرقمة (المقطع 1، المقطع 2...) بحيث يتطابق نص السلايد مع الشرح المنطوق ويحتوي كل مقطع على:
-   - narration (النص المنطوق): جمل واضحة، مترابطة، وسهلة النطق لمحركات TTS، مع تجنب الرموز الخاصة غير المقروءة أو الإيموجي أو الاختصارات الغامضة التي تربك النطق.
-   - heading و bullets (المحتوى المرئي / نص الشريحة): نقاط مختصرة ومباشرة تعكس ما يُشرح في هذا المقطع."""
-
+قواعد الشرح واللغة والصوت:
+1. ركّز على الفكرة الأساسية أولاً وكيف تشتغل فعلياً في الواقع، ثم اربطها بأمثلة واضحة من شبكات الحاسوب.
+2. لا تستخدم عربية فصحى متكلفة أو صياغات رسمية ثقيلة، ولا تشرح بأسلوب استهبال أو تبسيط مبالغ فيه كأنك تخاطب طفلاً في الصف الأول؛ اجعل الشرح طبيعياً وواضحاً ومناسباً لطالب يريد الفهم الحقيقي دون حشو أو تعقيد زائد.
+3. إذا ذكرت مصطلحاً إنجليزياً، اذكره ببساطة واشرح معناه ووظيفته في الجملة دون إغراق الطالب بمصطلحات غامضة بلا فائدة.
+4. اكتب الكلام المنطوق (narration) كأنه شرح صوتي سلس ومرتب من مقدمة للفكرة، ثم شرح للآلية والمثال، ثم خلاصة مفيدة، بدون ذكر عبارات مثل "المقطع الأول" أو "المقطع الثاني" أو "الشريحة رقم كذا"."""
 
 class VideoRequest(BaseModel):
     topic: str
@@ -104,10 +101,49 @@ def _evaluate_topic_with_ai(topic: str, is_ar: bool) -> None:
 
     if valid_tokens == 0:
         raise TopicEvaluationError(
-            "المدخل غير صحيح أو عشوائي؛ يرجى إدخال موضوع أو سؤال صحيح."
+            "المدخل غير مفهوم أو عشوائي؛ يرجى إدخال موضوع أو سؤال واضح في شبكات الحاسوب."
             if is_ar
-            else "Invalid or random input; please enter a valid topic or question."
+            else "Unclear or random input; please enter a clear topic or question in Computer Networks."
         )
+
+    # فحص ذكي عبر Gemini لتحديد: هل هو سؤال/موضوع حقيقي ومفهوم وضمن مادة شبكات الحاسوب؟
+    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    model_name = (os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    if api_key and genai is not None:
+        try:
+            client = genai.Client(api_key=api_key)
+            cfg = genai_types.GenerateContentConfig(temperature=0.0) if genai_types else None
+            lang_label = "Arabic" if is_ar else "English"
+            prompt = (
+                "You are a strict validator for an educational video generator dedicated exclusively to Computer Networks (NES 312).\n"
+                "Evaluate the user's input for video generation:\n"
+                "1) Is it a real, coherent, complete question or topic (NOT random characters/gibberish, NOT an incomplete/vague fragment)?\n"
+                "2) Is it genuinely related to Computer Networks (TCP/IP, OSI, routing, switching, DNS, HTTP/HTTPS, DHCP, ARP, subnetting, CIDR, NAT, sockets, congestion/flow control, wireless/MAC, network security/firewalls/VPN, etc.)?\n\n"
+                f"User input: {clean}\n\n"
+                "Respond with ONLY one of these two formats:\n"
+                "- If BOTH (1) and (2) are true: ALLOW\n"
+                f"- If EITHER is false: REJECT: <concise reason in {lang_label} explaining whether it is unclear/random, incomplete/vague, or outside Computer Networks>"
+            )
+            resp = client.models.generate_content(model=model_name, contents=prompt, config=cfg)
+            verdict = (getattr(resp, "text", None) or "").strip()
+            upper_v = verdict.upper()
+            if upper_v.startswith("REJECT"):
+                reason = verdict.split(":", 1)[1].strip() if ":" in verdict else ""
+                if not reason:
+                    reason = (
+                        "المدخل غير واضح أو خارج مادة شبكات الحاسوب؛ يرجى إدخال موضوع شبكات واضح."
+                        if is_ar
+                        else "Input is unclear or outside Computer Networks; please enter a clear networking topic."
+                    )
+                raise TopicEvaluationError(reason)
+            if upper_v.startswith("ALLOW"):
+                return
+        except TopicEvaluationError:
+            raise
+        except Exception:
+            # في حال تعذر الاتصال بـ Gemini مؤقتاً نكمل دون تعطيل المستخدم
+            return
+
 
 
 def _normalize_key(topic: str, lang: str) -> str:
@@ -386,9 +422,13 @@ def _build_slides(topic: str, lang: str, context: str) -> List[dict[str, Any]]:
 
     if api_key and genai is not None:
         lang_rule = (
-            "السكربت كاملاً باللغة العربية، مع إبقاء المصطلحات التقنية أو العلمية بالإنجليزية كما هي متبوعة بترجمتها العربية وشرح مبسط وواضح لها."
+            "اكتب الشرح باللغة العربية بأسلوب طبيعي وبسيط ومفهوم لشخص يريد استيعاب الفكرة بوضوح، بعيداً عن الفصحى الثقيلة أو الجفاف الأكاديمي. "
+            "ممنوع نهائياً ذكر كلمات مثل: المقطع الأول، المقطع الثاني، المقطع الثالث، الشريحة، السلايد، أو الإشارة إلى بنية العرض. "
+            "ابدأ مباشرة بشرح الفكرة ومثال عملي مبسط، مع الإبقاء على المصطلحات التقنية بالإنجليزية وشرح معناها ببساطة."
             if is_ar
-            else "Write the script clearly in English with accurate networking terminology."
+            else "Write the explanation naturally, clearly, and conversationally for someone learning the concept from scratch. "
+            "Never mention 'part 1', 'part 2', 'section', 'slide', or presentation structure. "
+            "Explain the idea directly with clear, intuitive examples and accurate networking terms."
         )
         prompt = (
             f"{SCRIPT_SYSTEM_PROMPT}\n"
@@ -483,7 +523,7 @@ def _render_slide_png(out_png: Path, topic: str, slide: dict[str, Any], idx: int
 
 
 async def _synth_slide_audio(narration: str, out_mp3: Path, is_ar: bool, tmp_dir: Path) -> None:
-    ar_voice = os.environ.get("EDGE_TTS_AR_VOICE") or "ar-SA-HamedNeural"
+    ar_voice = os.environ.get("EDGE_TTS_AR_VOICE") or "ar-EG-SalmaNeural"
     en_voice = os.environ.get("EDGE_TTS_EN_VOICE") or "en-US-AndrewNeural"
     clean = _sanitize_text(narration)
     if not clean:
@@ -491,7 +531,7 @@ async def _synth_slide_audio(narration: str, out_mp3: Path, is_ar: bool, tmp_dir
 
     chosen_voice = ar_voice if is_ar else en_voice
     rate = "-4%" if is_ar else "-10%"
-    for voice_try in [chosen_voice, "ar-EG-SalmaNeural" if is_ar else "en-US-AriaNeural"]:
+    for voice_try in [chosen_voice, "ar-SA-HamedNeural" if is_ar else "en-US-JennyNeural"]:
         try:
             comm = edge_tts.Communicate(text=clean, voice=voice_try, rate=rate)
             await asyncio.wait_for(comm.save(str(out_mp3)), timeout=35.0)
@@ -512,6 +552,7 @@ async def _synth_slide_audio(narration: str, out_mp3: Path, is_ar: bool, tmp_dir
 
 
 async def _encode_slide_clip(png_path: Path, mp3_path: Path, out_ts: Path) -> None:
+    out_mp4 = out_ts.with_suffix(".mp4")
     async with FFMPEG_LOCK:
         await asyncio.to_thread(
             subprocess.run,
@@ -526,21 +567,48 @@ async def _encode_slide_clip(png_path: Path, mp3_path: Path, out_ts: Path) -> No
                 str(mp3_path),
                 "-c:v",
                 "libx264",
-                "-tune",
-                "stillimage",
                 "-preset",
-                "ultrafast",
+                "veryfast",
                 "-crf",
-                "28",
+                "22",
                 "-pix_fmt",
                 "yuv420p",
                 "-r",
-                "8",
+                "24",
                 "-c:a",
                 "aac",
                 "-b:a",
-                "96k",
+                "192k",
+                "-ar",
+                "44100",
                 "-shortest",
+                "-movflags",
+                "+faststart",
+                str(out_mp4),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if out_ts.suffix == ".mp4":
+            return
+        await asyncio.to_thread(
+            subprocess.run,
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(out_mp4),
+                "-c:v",
+                "libx264",
+                "-crf",
+                "22",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
                 "-bsf:v",
                 "h264_mp4toannexb",
                 "-f",
@@ -551,7 +619,6 @@ async def _encode_slide_clip(png_path: Path, mp3_path: Path, out_ts: Path) -> No
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-
 
 async def _generate_video_to_cache(topic: str, lang: str, context: str, out_mp4: Path) -> None:
     slides = await asyncio.to_thread(_build_slides, topic, lang, context)

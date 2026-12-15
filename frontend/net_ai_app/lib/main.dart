@@ -1431,19 +1431,19 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   }
 
   void _notifyMaxImagesReached() {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          _t(
-            'الحد الأقصى 3 صور في الرسالة الواحدة؛ يمكنك إرسال صور إضافية في الرسالة التالية.',
-            'Maximum 3 images per message; you can send more in the next message.',
-          ),
-        ),
-        duration: const Duration(seconds: 2),
+    _showAlertBox(
+      _t(
+        'الحد الأقصى لكل رسالة هو 3 صور.',
+        'Maximum limit per message is 3 images.',
+      ),
+      isError: true,
+      localizedMessageBuilder: () => _t(
+        'الحد الأقصى لكل رسالة هو 3 صور.',
+        'Maximum limit per message is 3 images.',
       ),
     );
   }
+
 
   void _addImagesToMessage(Iterable<String> paths) {
     final remaining = kMaxImagesPerMessage - _attachedImagePaths.length;
@@ -1467,6 +1467,16 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   }
 
   Future<void> _pickImage() async {
+    if (_attachedImagePaths.length >= 3) {
+      _showAlertBox(
+        _t(
+          'الحد الأقصى لكل رسالة هو 3 صور.',
+          'Maximum limit per message is 3 images.',
+        ),
+        isError: true,
+      );
+      return;
+    }
     if (_attachedImagePaths.length >= kMaxImagesPerMessage) {
       _notifyMaxImagesReached();
       return;
@@ -2101,7 +2111,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
 
       MediaKit.ensureInitialized();
-      final player = Player();
+      final player = Player(configuration: const PlayerConfiguration(vo: 'gpu'));
       final videoCtrl = VideoController(
         player,
         configuration: const VideoControllerConfiguration(
@@ -2231,6 +2241,150 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     return null;
   }
 
+  // يعيد null إذا كان الموضوع صالحاً، أو رسالة مناسبة حسب نوع المشكلة
+  String? _validateVideoInputDynamic(String input) {
+    final raw = input.trim();
+    if (raw.isEmpty) {
+      return _t(
+        'المدخل فارغ؛ اكتب موضوعاً أو سؤالاً واضحاً في شبكات الحاسوب.',
+        'Input is empty; enter a clear Computer Networks topic or question.',
+      );
+    }
+
+    final normalized = raw
+        .replaceAll(RegExp(r'[؟\?!\.,:;،\-_/\\]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final lower = normalized.toLowerCase();
+
+    // 1. كشف الكلام العشوائي أو الطلاسم أو التكرار غير المفهوم
+    final compactNoSpace = raw.replaceAll(RegExp(r'\s+'), '');
+    if (RegExp(r'(.)\1{2,}').hasMatch(compactNoSpace) || RegExp(r'(.{2,3})\1+').hasMatch(compactNoSpace.toLowerCase())) {
+      return _t(
+        'المدخل غير مفهوم أو عشوائي؛ اكتب عبارة واضحة وذات معنى.',
+        'The input is random or unclear; write a clear, meaningful phrase.',
+      );
+    }
+
+    final words = normalized.split(' ').where((w) => w.isNotEmpty).toList();
+    if (words.isEmpty) {
+      return _t(
+        'المدخل غير مفهوم أو عشوائي؛ اكتب عبارة واضحة وذات معنى.',
+        'The input is random or unclear; write a clear, meaningful phrase.',
+      );
+    }
+
+    const knownNetworkingTerms = {
+      'tcp', 'udp', 'ip', 'ipv4', 'ipv6', 'osi', 'dns', 'dhcp', 'arp', 'nat',
+      'http', 'https', 'ftp', 'ssh', 'smtp', 'pop3', 'imap', 'icmp', 'bgp', 'ospf',
+      'rip', 'vlan', 'lan', 'wan', 'man', 'pan', 'mac', 'cidr', 'subnet', 'subnetting',
+      'router', 'switch', 'hub', 'bridge', 'gateway', 'firewall', 'vpn', 'socket', 'sockets',
+      'handshake', 'congestion', 'throughput', 'latency', 'jitter', 'packet', 'packets',
+      'frame', 'frames', 'protocol', 'protocols', 'ethernet', 'wifi', 'wi-fi', 'tls', 'ssl',
+      'شبكة', 'شبكات', 'بروتوكول', 'بروتوكولات', 'راوتر', 'سويتش', 'موجه', 'مبدل',
+      'عنوان', 'ايبي', 'آيبي', 'طبقة', 'طبقات', 'منفذ', 'منافذ', 'حزمة', 'حزم',
+      'توجيه', 'تبديل', 'إيثرنت', 'واي فاي', 'جدار ناري', 'تشفير', 'قناع الشبكة', 'تجزئة'
+    };
+
+    int gibberishCount = 0;
+    int goodCount = 0;
+    bool hasNetworkingTerm = false;
+
+    for (final w in words) {
+      final tok = w.replaceAll(RegExp(r'[^A-Za-z\u0600-\u06FF0-9]'), '').toLowerCase();
+      if (tok.isEmpty) continue;
+      if (knownNetworkingTerms.contains(tok)) {
+        hasNetworkingTerm = true;
+        goodCount++;
+        continue;
+      }
+      if (RegExp(r'^[a-z]+$').hasMatch(tok)) {
+        final hasVowel = RegExp(r'[aeiouy]').hasMatch(tok);
+        final badConsonants = RegExp(r'[qxzjkv]{2,}|[^aeiouy]{4,}').hasMatch(tok);
+        if (tok.length > 15 || (tok.length >= 3 && !hasVowel) || badConsonants) {
+          gibberishCount++;
+        } else {
+          goodCount++;
+        }
+      } else if (RegExp(r'^[\u0600-\u06FF]+$').hasMatch(tok)) {
+        if (tok.length < 2 || tok.length > 12) {
+          gibberishCount++;
+        } else {
+          goodCount++;
+        }
+      } else if (RegExp(r'^[0-9]+$').hasMatch(tok)) {
+        goodCount++;
+      } else {
+        gibberishCount++;
+      }
+    }
+
+    if (goodCount == 0 || gibberishCount > goodCount) {
+      return _t(
+        'المدخل غير مفهوم أو عشوائي؛ اكتب سؤالاً أو موضوعاً واضحاً.',
+        'The input is random or unclear; enter a clear question or topic.',
+      );
+    }
+
+    // 2. كشف السؤال الناقص أو المبهم غير المكتمل
+    const incompleteExact = {
+      'ما هو', 'ما هي', 'شو هو', 'شو هي', 'ايش هو', 'ايش هي', 'ماهو', 'ماهي',
+      'الفرق', 'الفرق بين', 'فرق بين', 'مقارنة', 'قارن بين', 'اشرح', 'اشرح لي',
+      'شرح', 'فيديو', 'موضوع', 'سؤال', 'كيف يشتغل', 'كيف يعمل', 'ليش', 'لماذا',
+      'عرف', 'وضح', 'ما الفرق', 'شو الفرق',
+      'what is', 'what are', 'difference', 'difference between', 'compare',
+      'explain', 'explain to me', 'video', 'topic', 'question', 'how it works',
+      'how does', 'why', 'define', 'what is the difference'
+    };
+    if (incompleteExact.contains(lower)) {
+      return _t(
+        'السؤال غير كامل أو مبهم؛ اكتب السؤال كاملاً وحدد الموضوع المطلوب.',
+        'Your question is incomplete or vague; write the full question and specify the topic.',
+      );
+    }
+
+    const stopWords = {
+      'ما', 'هو', 'هي', 'شو', 'ايش', 'الفرق', 'بين', 'او', 'أو', 'و', 'في', 'على',
+      'من', 'الى', 'إلى', 'عن', 'كيف', 'لماذا', 'ليش', 'اشرح', 'لي', 'وضح', 'عرف',
+      'what', 'is', 'are', 'the', 'difference', 'between', 'or', 'and', 'in', 'on',
+      'of', 'to', 'for', 'a', 'an', 'how', 'why', 'explain', 'me', 'about', 'define'
+    };
+    final coreWords = words.where((w) => !stopWords.contains(w.toLowerCase())).toList();
+    if (coreWords.isEmpty || (words.length <= 2 && coreWords.length == 1 && coreWords.first.trim().length < 3)) {
+      return _t(
+        'السؤال غير كامل أو مبهم؛ اكتب السؤال كاملاً وحدد الموضوع المطلوب.',
+        'Your question is incomplete or vague; write the full question and specify the topic.',
+      );
+    }
+
+    // 3. كشف المواضيع الخارجة عن مادة شبكات الحاسوب أو الأسئلة غير الصحيحة/غير المتعلقة بالشبكات
+    const outOfScopeTerms = {
+      'كبسة', 'منسف', 'طبخ', 'وصفة', 'مقلوبة', 'شاورما', 'بيتزا', 'قهوة', 'رز', 'دجاج', 'لحم', 'أكل', 'طعام',
+      'كرة القدم', 'ميسي', 'رونالدو', 'ريال مدريد', 'برشلونة', 'مباراة', 'فيلم', 'مسلسل', 'أغنية', 'موسيقى',
+      'التفاعلات الكيميائية', 'الخلية النباتية', 'الحرب العالمية', 'الإعراب', 'معدة', 'قلب', 'بركان', 'مجرة',
+      'recipe', 'cook', 'cooking', 'pizza', 'coffee', 'food', 'football', 'soccer', 'messi', 'ronaldo',
+      'movie', 'song', 'music', 'chemistry', 'biology', 'history', 'grammar', 'volcano', 'galaxy'
+    };
+    for (final kw in outOfScopeTerms) {
+      if (lower.contains(kw)) {
+        return _t(
+          'هذا الموضوع خارج مادة شبكات الحاسوب؛ اكتب موضوعاً يتعلق بالشبكات.',
+          'This topic is outside Computer Networks; enter a networking-related topic.',
+        );
+      }
+    }
+
+    if (!hasNetworkingTerm) {
+      return _t(
+        'هذا المدخل ليس ضمن مادة شبكات الحاسوب؛ اكتب موضوعاً أو سؤالاً خاصاً بالشبكات.',
+        'This input is outside Computer Networks; enter a Computer Networks topic or question.',
+      );
+    }
+
+    return null;
+  }
+
+
   Future<void> _openGenerateVideoDialog() async {
     if (_isGeneratingVideo) return;
     final ctrl = TextEditingController();
@@ -2294,30 +2448,19 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         );
       },
     );
+    if (topic == null || !mounted) return;
+    final cleanTopic = topic.trim();
     Future.delayed(const Duration(milliseconds: 600), () {
       try {
         ctrl.dispose();
       } catch (_) {}
     });
-    if (topic == null || topic.trim().isEmpty || !mounted) return;
-    final cleanTopic = topic.trim();
-    if (!_isTopicClearForVideo(topic)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).clearSnackBars();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 2),
-            content: Text(
-              _t(
-                'المدخل غير صحيح؛ يرجى إدخال موضوع أو سؤال صحيح لتوليد الفيديو.',
-                'Invalid input; please enter a valid topic or question to generate a video.',
-              ),
-            ),
-          ),
-        );
-      }
+    final validationMsg = _validateVideoInputDynamic(cleanTopic);
+    if (validationMsg != null) {
+      _showAlertBox(validationMsg, isError: true);
       return;
     }
+
 
 
     final existing = _findExistingGeneratedVideo(cleanTopic);
@@ -2335,6 +2478,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       });
       return;
     }
+
 
     setState(() {
       _isGeneratingVideo = true;
@@ -2470,10 +2614,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         _isGeneratingVideo = false;
         _videoStatusMessage = _t('تعذر توليد الفيديو: $e', 'Failed to generate video: $e');
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_t('تعذر توليد الفيديو: $e', 'Video generation error: $e'))),
-      );
-    }
+      }
   }
 
   String _cleanErrorMessage(Object err) {
@@ -2530,116 +2671,300 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   }
 
 
+  void _refreshActiveAlertLanguage() {
+    if (!mounted || _activeToastEntry == null) return;
+    _activeToastSetState?.call(() {});
+    _activeToastEntry?.markNeedsBuild();
+  }
+
   OverlayEntry? _activeToastEntry;
   Timer? _activeToastTimer;
+  Timer? _activeToastExitTimer;
+  String Function()? _activeToastMessageBuilder;
+  bool _activeToastIsError = false;
+  void Function(void Function())? _activeToastSetState;
+void _playSoftAlertChime() {
+    if (!Platform.isLinux) return;
+    Future<void>(() async {
+      for (final soundPath in const [
+        '/usr/share/sounds/freedesktop/stereo/message.oga',
+        '/usr/share/sounds/freedesktop/stereo/bell.oga',
+        '/usr/share/sounds/freedesktop/stereo/dialog-warning.oga',
+      ]) {
+        if (File(soundPath).existsSync()) {
+          try {
+            final res = await Process.run('paplay', ['--volume=18000', soundPath]);
+            if (res.exitCode == 0) return;
+          } catch (_) {}
+        }
+      }
+      try {
+        final res = await Process.run('canberra-gtk-play', ['-i', 'message', '-V', '-6']);
+        if (res.exitCode == 0) return;
+      } catch (_) {}
+      try {
+        await Process.run('python3', [
+          '-c',
+          'import math, struct, subprocess, tempfile, wave; '
+          'sr=22050; dur=0.16; freq=640.0; '
+          'f=tempfile.NamedTemporaryFile(suffix=".wav", delete=False); '
+          'w=wave.open(f.name, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); '
+          'frames=bytearray(); '
+          '[frames.extend(struct.pack("<h", int(2000 * math.sin(2*math.pi*freq*(i/sr)) * min(1.0, min(i/(sr*0.02), (int(sr*dur)-i)/(sr*0.04)))))) for i in range(int(sr*dur))]; '
+          'w.writeframes(frames); w.close(); '
+          'subprocess.run(["aplay", "-q", f.name], check=False)'
+        ]);
+      } catch (_) {}
+    });
+  }
 
-  void _showAlertBox(String message, {bool isError = false}) {
+  void _showAlertBox(
+    String message, {
+    bool isError = false,
+    String Function()? localizedMessageBuilder,
+  }) {
     if (!mounted) return;
     _activeToastTimer?.cancel();
+    _activeToastExitTimer?.cancel();
     _activeToastEntry?.remove();
     _activeToastEntry = null;
+    _activeToastSetState = null;
 
-    final overlay = Overlay.maybeOf(context);
-    if (overlay == null) return;
+    _playSoftAlertChime();
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final accentColor = isError ? const Color(0xFFE11D48) : const Color(0xFF0D9488);
-    final boxColor = isError
-        ? (isDark ? const Color(0xFF2D161C) : const Color(0xFFFFF1F2))
-        : (isDark ? const Color(0xFF132A2E) : const Color(0xFFF0FDFA));
-    final textColor = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
-    final cleanMsg = message.trim();
+    final fallbackRaw = message.trim().isEmpty
+        ? _t('المدخل غير واضح؛ يرجى كتابة موضوع صحيح في شبكات الحاسوب.', 'Input is unclear; please enter a valid Computer Networks topic.')
+        : message;
+    _activeToastMessageBuilder = localizedMessageBuilder ?? (() => fallbackRaw);
+    _activeToastIsError = isError;
 
-    late OverlayEntry entry;
-    entry = OverlayEntry(
-      builder: (_) => Positioned(
-        bottom: 24,
-        left: 20,
-        right: 20,
-        child: IgnorePointer(
-          child: Center(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0.0, end: 1.0),
-              duration: const Duration(milliseconds: 280),
-              curve: Curves.easeOutCubic,
-              builder: (context, val, child) {
-                final t = val.clamp(0.0, 1.0);
-                return Opacity(
-                  opacity: t,
-                  child: Transform.translate(
-                    offset: Offset(0, (1.0 - t) * 26.0),
-                    child: child,
-                  ),
-                );
-              },
-              child: Material(
-                elevation: 8,
-                color: Colors.transparent,
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: 500),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                  decoration: BoxDecoration(
-                    color: boxColor,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: accentColor.withOpacity(0.85), width: 1.5),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(isDark ? 0.35 : 0.12),
-                        blurRadius: 14,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: accentColor,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Icon(
-                        isError ? Icons.info_outline_rounded : Icons.check_circle_outline_rounded,
-                        color: accentColor,
-                        size: 21,
-                      ),
-                      const SizedBox(width: 10),
-                      Flexible(
-                        child: Text(
-                          cleanMsg,
-                          style: TextStyle(
-                            color: textColor,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            height: 1.35,
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final overlay = Overlay.maybeOf(context, rootOverlay: true);
+      if (overlay == null) return;
+
+      final scheme = Theme.of(context).colorScheme;
+      final pistachio = scheme.primary.toARGB32() != 0 ? scheme.primary : const Color(0xFF7CE8D3);
+      const outerLightEdge = Color(0xFF2B4148);
+      const innerLightEdge = Color(0xFF1F3339);
+      const boxBg = Color(0xFF0F181B);
+
+      bool visible = false;
+      late OverlayEntry entry;
+      entry = OverlayEntry(
+        builder: (ctx) {
+          return StatefulBuilder(
+            builder: (ctx, setToastState) {
+              _activeToastSetState = setToastState;
+              final rawText = (_activeToastMessageBuilder?.call() ?? fallbackRaw).trim();
+              final displayMsg = rawText.isEmpty ? fallbackRaw : _cleanErrorMessage(rawText);
+              final size = MediaQuery.of(ctx).size;
+              final horizPad = (size.width * 0.03).clamp(12.0, 28.0);
+              final maxAvailW = (size.width - horizPad * 2).clamp(200.0, 400.0);
+              final boxWidth = (size.width * 0.32).clamp(220.0, maxAvailW);
+              final topPos = (size.height * 0.04).clamp(16.0, 48.0);
+              final rightPos = (size.width * 0.025).clamp(12.0, 28.0);
+              final maxBoxH = (size.height * 0.32).clamp(108.0, 200.0);
+
+              return Positioned(
+                top: topPos,
+                right: rightPos,
+                child: IgnorePointer(
+                  child: AnimatedSlide(
+                    offset: visible ? Offset.zero : const Offset(0.0, -0.22),
+                    duration: const Duration(milliseconds: 340),
+                    curve: Curves.easeOutCubic,
+                    child: AnimatedOpacity(
+                      opacity: visible ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeInOutCubic,
+                      child: Material(
+                        color: Colors.transparent,
+                        elevation: 18,
+                        child: Container(
+                          width: boxWidth,
+                          constraints: BoxConstraints(
+                            minHeight: 100,
+                            maxHeight: maxBoxH,
+                          ),
+                          padding: const EdgeInsets.all(2.5),
+                          decoration: BoxDecoration(
+                            color: outerLightEdge,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(
+                              color: outerLightEdge.withValues(alpha: 0.95),
+                              width: 1.0,
+                            ),
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.all(2.0),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: pistachio.withValues(alpha: _activeToastIsError ? 0.92 : 1.0),
+                                width: 1.6,
+                              ),
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: boxBg,
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(color: innerLightEdge, width: 1.0),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 9,
+                                        height: 9,
+                                        decoration: BoxDecoration(
+                                          color: pistachio,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        _t('تنبيه', 'Notice'),
+                                        style: TextStyle(
+                                          color: pistachio,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Flexible(
+                                    child: Text(
+                                      displayMsg,
+                                      maxLines: 4,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w500,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+              );
+            },
+          );
+        },
+      );
 
-    _activeToastEntry = entry;
-    overlay.insert(entry);
-    _activeToastTimer = Timer(const Duration(seconds: 3), () {
-      try {
-        entry.remove();
-      } catch (_) {}
-      if (_activeToastEntry == entry) {
-        _activeToastEntry = null;
-      }
+      _activeToastEntry = entry;
+      overlay.insert(entry);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _activeToastEntry != entry) return;
+        _activeToastSetState?.call(() {
+          visible = true;
+        });
+      });
+
+      _activeToastTimer = Timer(const Duration(seconds: 5), () {
+        if (!mounted || _activeToastEntry != entry) return;
+        _activeToastSetState?.call(() {
+          visible = false;
+        });
+        _activeToastExitTimer = Timer(const Duration(milliseconds: 340), () {
+          try {
+            entry.remove();
+          } catch (_) {}
+          if (_activeToastEntry == entry) {
+            _activeToastEntry = null;
+            _activeToastSetState = null;
+          }
+        });
+      });
     });
   }
+
+  bool _isClearlyInvalidVideoTopic(String input) {
+    final raw = input.trim();
+    if (raw.length < 3) return true;
+
+    final cleaned = raw
+        .replaceAll(RegExp(r'[^A-Za-z\u0600-\u06FF\s\?]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return true;
+
+    final noPunct = cleaned.replaceAll('?', '').trim();
+    final compact = noPunct.replaceAll(RegExp(r'\s+'), '');
+    if (compact.length < 3) return true;
+
+    // تكرار أحرف عشوائية مثل ههههه أو asdf أو 1111
+    if (RegExp(r'(.)\1{3,}').hasMatch(raw.replaceAll(RegExp(r'\s+'), ''))) {
+      return true;
+    }
+
+    // أسئلة أو عبارات مبهمة/ناقصة بدون موضوع حقيقي
+    const vaguePhrases = {
+      'ما هو', 'ما هي', 'شو هو', 'شو هي', 'ايش هو', 'ايش هي',
+      'الفرق', 'الفرق بين', 'اشرح', 'اشرح لي', 'شرح', 'فيديو', 'موضوع',
+      'سؤال', 'كيف يشتغل', 'كيف يعمل', 'ليش', 'لماذا',
+      'what is', 'what are', 'difference', 'difference between',
+      'explain', 'explain to me', 'video', 'topic', 'question', 'how it works', 'why'
+    };
+    final lowerNorm = noPunct.toLowerCase();
+    if (vaguePhrases.contains(lowerNorm)) return true;
+
+    final words = noPunct.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (words.isEmpty) return true;
+
+    const stopOnly = {
+      'ما', 'هو', 'هي', 'شو', 'ايش', 'الفرق', 'بين', 'او', 'أو', 'و', 'في', 'على', 'من', 'الى', 'إلى',
+      'what', 'is', 'are', 'the', 'difference', 'between', 'or', 'and', 'in', 'on', 'of', 'to', 'for', 'a', 'an'
+    };
+    final meaningfulWords = words.where((w) => !stopOnly.contains(w.toLowerCase())).toList();
+    if (meaningfulWords.isEmpty) return true;
+
+    int weirdEnCount = 0;
+    int validEnCount = 0;
+    int validArCount = 0;
+    for (final w in meaningfulWords) {
+      if (RegExp(r'^[A-Za-z]+$').hasMatch(w)) {
+        final hasVowel = RegExp(r'[aeiouyAEIOUY]').hasMatch(w);
+        final hasWeirdCluster = RegExp(r'[qxzjkv]{2,}|[^aeiouyAEIOUY]{5,}').hasMatch(w.toLowerCase());
+        if ((w.length >= 4 && !hasVowel) || hasWeirdCluster) {
+          weirdEnCount++;
+        } else {
+          validEnCount++;
+        }
+      } else if (RegExp(r'^[\u0600-\u06FF]+$').hasMatch(w)) {
+        if (w.length >= 2) {
+          validArCount++;
+        } else {
+          weirdEnCount++;
+        }
+      }
+    }
+
+    if (validEnCount == 0 && validArCount == 0 && weirdEnCount > 0) return true;
+    if (meaningfulWords.length == 1 && meaningfulWords.first.length >= 6 && validEnCount == 0 && validArCount == 0) {
+      return true;
+    }
+
+    return false;
+  }
+
+
 
   Future<void> _playGeneratedVideo(Map<String, String> item) async {
     final localPath = (item['local_path'] ?? '').trim();
@@ -2671,7 +2996,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     if (target.isEmpty) return;
     final topic = (item['topic'] ?? 'Generated Video').trim();
     await _stopCurrentVideoPlayback();
-    final player = Player();
+    final player = Player(configuration: const PlayerConfiguration(vo: 'gpu'));
     final ctrl = VideoController(player);
     setState(() {
       _mkPlayer = player;
@@ -2822,7 +3147,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                             width: 44,
                             height: 44,
                             decoration: BoxDecoration(
-                              color: const Color(0xFF16A34A).withOpacity(0.15),
+                              color: const Color(0xFF16A34A).withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Icon(Icons.smart_display_rounded, color: Color(0xFF16A34A), size: 26),

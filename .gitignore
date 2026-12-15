@@ -10,3 +10,13 @@ build/
 .flutter-plugins-dependencies
 *.bak
 *.before_clean
+.env.*
+!.env.example
+backend/.env
+frontend/net_ai_app/.env
+.pytest_cache/
+frontend/net_ai_app/.dart_tool/
+frontend/net_ai_app/build/
+*_backup*/
+backup/
+backups/
