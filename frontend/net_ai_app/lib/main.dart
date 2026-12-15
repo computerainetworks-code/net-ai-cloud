@@ -2058,10 +2058,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     if (!mounted) return;
     setState(() {
       _isPreparingVideo = true;
-      _videoStatusMessage = _t(
-        'جاري تجهيز $title (صوت وصورة)...',
-        'Preparing $title (audio + video)...',
-      );
+// silent waiting while preparing lecture video
     });
 
     try {
@@ -2082,7 +2079,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               '-g',
               url,
             ],
-          ).timeout(const Duration(seconds: 15));
+          ).timeout(const Duration(seconds: 120));
 
           if (res.exitCode == 0) {
             final lines = res.stdout
@@ -2477,6 +2474,171 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         SnackBar(content: Text(_t('تعذر توليد الفيديو: $e', 'Video generation error: $e'))),
       );
     }
+  }
+
+  String _cleanErrorMessage(Object err) {
+    String raw = err.toString().trim();
+    raw = raw.replaceFirst(RegExp(r'^Exception:\s*'), '');
+
+    final jsonMatch = RegExp(r'\{.*\}', dotAll: true).firstMatch(raw);
+    if (jsonMatch != null) {
+      String inner = jsonMatch.group(0)!;
+      try {
+        final decodedOuter = jsonDecode(inner);
+        if (decodedOuter is Map && decodedOuter['detail'] != null) {
+          var d = decodedOuter['detail'].toString().trim();
+          if (d.startsWith('{') && d.endsWith('}')) {
+            try {
+              final decodedInner = jsonDecode(d);
+              if (decodedInner is Map && decodedInner['detail'] != null) {
+                d = decodedInner['detail'].toString().trim();
+              }
+            } catch (_) {}
+          }
+          raw = d.replaceAll('\\"', '"').trim();
+        }
+      } catch (_) {
+        final detailMatch = RegExp(r'"detail"\s*:\s*"([^"]+)"').allMatches(inner);
+        if (detailMatch.isNotEmpty) {
+          raw = detailMatch.last.group(1)!.replaceAll('\\"', '"').trim();
+        }
+      }
+    }
+
+    raw = raw.replaceFirst(RegExp(r'^HTTP\s+\d+:\s*'), '').trim();
+    final lower = raw.toLowerCase();
+
+    if (lower.contains('invalid') || lower.contains('random') || lower.contains('عشوائي') || lower.contains('غير صحيح') || lower.contains('ناقص')) {
+      return _t(
+        'المدخل غير واضح أو ناقص؛ اكتب موضوعاً أو سؤالاً صحيحاً في الشبكات.',
+        'Input is unclear or incomplete; please enter a valid networking topic or question.',
+      );
+    }
+    if (lower.contains('timeout') || lower.contains('timed out')) {
+      return _t(
+        'استغرق الاتصال وقتاً أطول من المعتاد؛ حاول مرة أخرى.',
+        'The request took longer than expected; please try again.',
+      );
+    }
+    if (raw.isEmpty || lower.startsWith('http ') || lower.contains('socketexception') || lower.contains('clientexception')) {
+      return _t(
+        'تعذر إتمام الطلب حالياً؛ يرجى المحاولة مرة أخرى.',
+        'Unable to complete the request right now; please try again.',
+      );
+    }
+    return raw;
+  }
+
+
+  OverlayEntry? _activeToastEntry;
+  Timer? _activeToastTimer;
+
+  void _showAlertBox(String message, {bool isError = false}) {
+    if (!mounted) return;
+    _activeToastTimer?.cancel();
+    _activeToastEntry?.remove();
+    _activeToastEntry = null;
+
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentColor = isError ? const Color(0xFFE11D48) : const Color(0xFF0D9488);
+    final boxColor = isError
+        ? (isDark ? const Color(0xFF2D161C) : const Color(0xFFFFF1F2))
+        : (isDark ? const Color(0xFF132A2E) : const Color(0xFFF0FDFA));
+    final textColor = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final cleanMsg = message.trim();
+
+    late OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => Positioned(
+        bottom: 24,
+        left: 20,
+        right: 20,
+        child: IgnorePointer(
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              builder: (context, val, child) {
+                final t = val.clamp(0.0, 1.0);
+                return Opacity(
+                  opacity: t,
+                  child: Transform.translate(
+                    offset: Offset(0, (1.0 - t) * 26.0),
+                    child: child,
+                  ),
+                );
+              },
+              child: Material(
+                elevation: 8,
+                color: Colors.transparent,
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 500),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                  decoration: BoxDecoration(
+                    color: boxColor,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: accentColor.withOpacity(0.85), width: 1.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(isDark ? 0.35 : 0.12),
+                        blurRadius: 14,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: accentColor,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Icon(
+                        isError ? Icons.info_outline_rounded : Icons.check_circle_outline_rounded,
+                        color: accentColor,
+                        size: 21,
+                      ),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          cleanMsg,
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    _activeToastEntry = entry;
+    overlay.insert(entry);
+    _activeToastTimer = Timer(const Duration(seconds: 3), () {
+      try {
+        entry.remove();
+      } catch (_) {}
+      if (_activeToastEntry == entry) {
+        _activeToastEntry = null;
+      }
+    });
   }
 
   Future<void> _playGeneratedVideo(Map<String, String> item) async {
@@ -2903,7 +3065,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
                   ),
                 ),
               ),
-              if (_videoStatusMessage != null) ...[
+              if (false && _videoStatusMessage != null) ...[
                 const SizedBox(height: 10),
                 Text(
                   _videoStatusMessage!,
