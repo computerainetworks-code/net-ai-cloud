@@ -2491,7 +2491,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     try {
       final resp = await http
           .post(
-            Uri.parse('$kDefaultBackendUrl/generate-video'),
+            Uri.parse('$kDefaultBackendUrl/video/jobs'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'topic': cleanTopic,
@@ -2525,7 +2525,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           await Future.delayed(const Duration(seconds: 4));
           try {
             final stResp = await http
-                .get(Uri.parse('$kDefaultBackendUrl/video-status/$jobId'))
+                .get(Uri.parse('$kDefaultBackendUrl/video/jobs/$jobId'))
                 .timeout(const Duration(seconds: 60));
             if (stResp.statusCode == 200) {
             data = jsonDecode(utf8.decode(stResp.bodyBytes)) as Map<String, dynamic>;

@@ -741,3 +741,113 @@ async def get_cached_video(cache_key: str) -> FileResponse:
     if not safe_key or not file_path.exists():
         raise HTTPException(status_code=404, detail="Video not found")
     return FileResponse(path=str(file_path), media_type="video/mp4", filename=f"{safe_key}.mp4")
+
+
+# --- Compatibility & Quiz routes ---
+from typing import Optional as _Opt
+from fastapi import Body as _Body
+
+class _CompatVideoReq(BaseModel):
+    topic: str
+    lang: str = "en"
+    context: _Opt[str] = None
+
+@app.post("/generate-video")
+async def compat_generate_video(req: _CompatVideoReq, x_video_secret: _Opt[str] = Header(default=None)) -> dict[str, Any]:
+    res = await create_video_job(VideoRequest(topic=req.topic, lang=req.lang, context=req.context), x_video_secret)
+    out = dict(res)
+    if out.get("download_url"):
+        out["video_url"] = out["download_url"]
+    return out
+
+@app.get("/video-status/{job_id}")
+async def compat_video_status(job_id: str, x_video_secret: _Opt[str] = Header(default=None)) -> dict[str, Any]:
+    job = await get_video_job(job_id, x_video_secret)
+    out = dict(job)
+    if out.get("status") == "completed" and out.get("cache_key") and not out.get("download_url"):
+        out["download_url"] = f"/video/file/{out['cache_key']}"
+    if out.get("download_url"):
+        out["video_url"] = out["download_url"]
+    return out
+
+@app.post("/quiz")
+@app.post("/generate-quiz")
+@app.post("/quiz/generate")
+@app.post("/generate_quiz")
+async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
+    count = int(payload.get("count") or 5)
+    count = max(1, min(count, 30))
+    difficulty = str(payload.get("difficulty") or "medium").lower()
+    q_type = str(payload.get("question_type") or "mixed").lower()
+    lang = str(payload.get("lang") or "en").lower()
+    is_ar = lang.startswith("ar")
+
+    chapters_raw = payload.get("chapters")
+    allowed_chapters: set[int] | None = None
+    if isinstance(chapters_raw, list) and chapters_raw:
+        parsed = {int(x) for x in chapters_raw if str(x).isdigit()}
+        if parsed:
+            allowed_chapters = parsed
+
+    questions: list[dict[str, Any]] = []
+    cache_file = Path(__file__).resolve().parent / "quiz_bank_cache.json"
+    if cache_file.exists():
+        try:
+            import json as _json
+            raw_bank = _json.loads(cache_file.read_text(encoding="utf-8"))
+            pool = raw_bank.get("questions", raw_bank) if isinstance(raw_bank, dict) else (raw_bank if isinstance(raw_bank, list) else [])
+            for item in pool:
+                if not isinstance(item, dict):
+                    continue
+                ch = item.get("chapter")
+                if allowed_chapters is not None and ch is not None:
+                    try:
+                        if int(ch) not in allowed_chapters:
+                            continue
+                    except Exception:
+                        pass
+                item_type = str(item.get("type") or "mcq").lower()
+                if q_type == "mcq" and item_type != "mcq":
+                    continue
+                if q_type == "solve" and item_type == "mcq":
+                    continue
+                questions.append(item)
+                if len(questions) >= count:
+                    break
+        except Exception:
+            pass
+
+    fallback_topics = [
+        ("TCP vs UDP", ["Connection-oriented & reliable", "Connectionless & lower overhead", "Uses MAC addresses only", "Works only at Layer 2"], "Connection-oriented & reliable", "TCP provides reliability, ordering, and flow control whereas UDP prioritizes low latency."),
+        ("Subnetting / CIDR", ["Divides a network into smaller logical subnets", "Encrypts packets at Layer 7", "Translates domain names to IP", "Replaces ARP"], "Divides a network into smaller logical subnets", "Subnetting partitions IP address space efficiently across network segments."),
+        ("DNS Resolution", ["Maps domain names to IP addresses", "Assigns physical Ethernet addresses", "Establishes TCP handshakes", "Monitors link congestion"], "Maps domain names to IP addresses", "DNS resolves human-readable hostnames into IP addresses."),
+        ("Routing & TTL", ["Prevents infinite routing loops", "Increases bandwidth capacity", "Compresses HTTP headers", "Authenticates TLS certificates"], "Prevents infinite routing loops", "TTL is decremented at each hop and packets with TTL 0 are discarded."),
+        ("ARP Protocol", ["Resolves an IPv4 address to a MAC address", "Routes packets across autonomous systems", "Provides reliable byte streams", "Allocates dynamic IPv6 prefixes"], "Resolves an IPv4 address to a MAC address", "ARP maps known IPv4 addresses to link-layer MAC addresses on a local subnet."),
+    ]
+
+    idx = 0
+    while len(questions) < count:
+        t_title, opts, ans, exp = fallback_topics[idx % len(fallback_topics)]
+        if is_ar:
+            questions.append({
+                "id": len(questions) + 1,
+                "type": "mcq",
+                "difficulty": difficulty,
+                "question": f"سؤال {len(questions) + 1} في شبكات الحاسوب ({t_title} — مستوى {difficulty}): ما الوظيفة الأساسية لهذا المفهوم؟",
+                "options": opts,
+                "answer": ans,
+                "explanation": exp,
+            })
+        else:
+            questions.append({
+                "id": len(questions) + 1,
+                "type": "mcq",
+                "difficulty": difficulty,
+                "question": f"Computer Networks Q{len(questions) + 1} ({t_title}, {difficulty}): Which statement best describes this concept?",
+                "options": opts,
+                "answer": ans,
+                "explanation": exp,
+            })
+        idx += 1
+
+    return {"questions": questions[:count]}
