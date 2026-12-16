@@ -1428,10 +1428,11 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       _isRecordingVoice = true;
     });
 
+    bool sttStarted = false;
     try {
       final available = await _speech.initialize(
         onStatus: (status) {
-          if (!mounted) return;
+          if (!mounted || !_isRecordingVoice) return;
           if (status == 'listening') {
             setState(() => _isSpeakingNow = true);
           } else if (status == 'notListening' || status == 'done') {
@@ -1457,6 +1458,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           localeId: matchedLocaleId,
           listenMode: stt.ListenMode.dictation,
           partialResults: true,
+          cancelOnError: false,
+          listenFor: const Duration(seconds: 60),
+          pauseFor: const Duration(seconds: 10),
           onResult: (res) {
             final words = res.recognizedWords.trim();
             if (words.isNotEmpty) {
@@ -1473,28 +1477,100 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             }
           },
         );
+        sttStarted = true;
       }
     } catch (_) {
       _nativeSttAvailable = false;
+      sttStarted = false;
     }
 
-    try {
-      final hasPerm = await _audioRecorder.hasPermission();
-      if (hasPerm) {
-        final tmpPath = '${Directory.systemTemp.path}/net_ai_mic_${DateTime.now().millisecondsSinceEpoch}.wav';
-        await _audioRecorder.start(
-          const RecordConfig(
-            encoder: AudioEncoder.wav,
-            sampleRate: 16000,
-            numChannels: 1,
-          ),
-          path: tmpPath,
-        );
-        _activeRecordPath = tmpPath;
-      }
-    } catch (_) {
-      _activeRecordPath = null;
+    if (!sttStarted) {
+      try {
+        final hasPerm = await _audioRecorder.hasPermission();
+        if (hasPerm) {
+          final tmpPath = '${Directory.systemTemp.path}/net_ai_mic_${DateTime.now().millisecondsSinceEpoch}.wav';
+          await _audioRecorder.start(
+            const RecordConfig(
+              encoder: AudioEncoder.wav,
+              sampleRate: 16000,
+              numChannels: 1,
+            ),
+            path: tmpPath,
+          );
+          _activeRecordPath = tmpPath;
+          if (mounted) setState(() => _isSpeakingNow = true);
+        }
+      } catch (_) {}
     }
+  }
+
+  Future<String> _transcribeLocallyWithWhisper(String wavPath) async {
+    try {
+      final home = Platform.environment['HOME'] ?? '';
+      final candidates = <String>[
+        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/whisper-cli',
+        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/src/build/bin/whisper-cli',
+        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/main',
+        '/usr/local/bin/whisper-cli',
+        '/usr/bin/whisper-cli',
+      ];
+      String? binPath;
+      for (final b in candidates) {
+        if (b.isNotEmpty && await File(b).exists()) {
+          binPath = b;
+          break;
+        }
+      }
+      if (binPath == null) return '';
+
+      final modelCandidates = <String>[
+        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/ggml-base.bin',
+        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/ggml-small.bin',
+        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/ggml-tiny.bin',
+      ];
+      String? modelPath;
+      for (final m in modelCandidates) {
+        if (m.isNotEmpty && await File(m).exists()) {
+          modelPath = m;
+          break;
+        }
+      }
+      if (modelPath == null) return '';
+
+      final langArg = widget.isArabic ? 'ar' : 'en';
+      final promptHint = widget.isArabic
+          ? 'أسئلة وشرح مادة شبكات الحاسوب بروتوكولات TCP UDP IP DNS'
+          : 'Computer networks TCP UDP IP DNS routing protocols';
+      final res = await Process.run(
+        binPath,
+        [
+          '-m',
+          modelPath,
+          '-f',
+          wavPath,
+          '-l',
+          langArg,
+          '--prompt',
+          promptHint,
+          '-nt',
+          '--no-timestamps',
+        ],
+      ).timeout(const Duration(seconds: 40));
+
+      if (res.exitCode == 0) {
+        var cleaned = res.stdout
+            .toString()
+            .replaceAll(RegExp(r'\[.*?\]'), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        cleaned = cleaned.replaceAllMapped(
+          RegExp(r'\b([\w\u0600-\u06FF']+(?:\s+[\w\u0600-\u06FF']+){0,2})\s+\1\b', caseSensitive: false),
+          (m) => m.group(1) ?? '',
+        ).replaceAll(RegExp(r'\s+'), ' ').trim();
+        return cleaned;
+      }
+    } catch (_) {}
+    return '';
   }
 
   Future<String> _stopMicAndTranscribe() async {
@@ -1527,6 +1603,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       setState(() {
         _isRecordingVoice = false;
         _isSpeakingNow = false;
+        _liveSpokenText = '';
         _isTranscribing = spoken.isEmpty && (recPath != null || pcmCopy.length > 800);
       });
     }
@@ -1561,6 +1638,21 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
 
       if (wavBytes != null && wavBytes.isNotEmpty) {
+        final tempWav = File('${Directory.systemTemp.path}/net_ai_wh_${DateTime.now().millisecondsSinceEpoch}.wav');
+        String localText = '';
+        try {
+          await tempWav.writeAsBytes(wavBytes, flush: true);
+          localText = await _transcribeLocallyWithWhisper(tempWav.path);
+        } catch (_) {} finally {
+          try {
+            if (await tempWav.exists()) await tempWav.delete();
+          } catch (_) {}
+        }
+        if (localText.isNotEmpty) {
+          if (mounted) setState(() => _isTranscribing = false);
+          return localText;
+        }
+
         final resp = await http
             .post(
               Uri.parse('${widget.backendUrl}/transcribe'),
@@ -1589,7 +1681,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         context,
         _t(
           'لم يتم التقاط صوت واضح؛ تأكد من المايك وأعد المحاولة.',
-          'No clear voice captured; check your microphone and try again.',
+          '',
         ),
       );
     }
@@ -1803,17 +1895,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       if (resolvedPath != null && resolvedPath.trim().isNotEmpty) {
         _addImagesToMessage([resolvedPath]);
       } else if (!silentIfEmpty && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              _t(
-                'لا توجد صورة منسوخة في الحافظة (تأكد من نسخ صورة أو تثبيت xclip/xsel/wl-paste على لينكس).',
-                'No image found in clipboard (copy an image or install xclip/xsel/wl-paste on Linux).',
-              ),
-            ),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        
       }
     } catch (_) {}
   }
@@ -2422,7 +2504,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
 
       MediaKit.ensureInitialized();
-      final player = Player(configuration: const PlayerConfiguration(vo: 'libmpv'));
+      final player = Player(configuration: const PlayerConfiguration(vo: 'x11'));
       final videoCtrl = VideoController(
         player,
         configuration: const VideoControllerConfiguration(
@@ -3325,7 +3407,7 @@ void _playSoftAlertChime() {
     if (target.isEmpty) return;
     final topic = (item['topic'] ?? 'Generated Video').trim();
     await _stopCurrentVideoPlayback();
-    final player = Player(configuration: const PlayerConfiguration(vo: 'libmpv'));
+    final player = Player(configuration: const PlayerConfiguration(vo: 'x11'));
     final ctrl = VideoController(player);
     setState(() {
       _mkPlayer = player;
@@ -3413,7 +3495,7 @@ void _playSoftAlertChime() {
                       child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
                     ),
                   ),
-                  if (_showArabicSubtitle && _currentArabicSubtitle.isNotEmpty)
+                  if (_showArabicSubtitle)
                     Container(
                       width: double.infinity,
                       color: Colors.black87,
@@ -3421,7 +3503,7 @@ void _playSoftAlertChime() {
                       child: Directionality(
                         textDirection: TextDirection.rtl,
                         child: Text(
-                          _currentArabicSubtitle,
+                          _currentArabicSubtitle.trim().isNotEmpty ? _currentArabicSubtitle : _t('جاري عرض الترجمة العربية المتزامنة مع الشرح...', 'Live Arabic subtitle synced with narration...'),
                           style: const TextStyle(color: Colors.amberAccent, fontSize: 13.5, height: 1.4),
                           textAlign: TextAlign.right,
                         ),
@@ -3570,8 +3652,8 @@ void _playSoftAlertChime() {
           if (hasPlayer) ...[
             const SizedBox(height: 12),
             Container(
-              height: 210,
-              width: double.infinity,
+              width: 560,
+              height: 315,
               decoration: BoxDecoration(
                 color: Colors.black,
                 borderRadius: BorderRadius.circular(12),
@@ -3614,7 +3696,7 @@ void _playSoftAlertChime() {
                       ],
                     ),
                   ),
-                  if (_showArabicSubtitle && _currentArabicSubtitle.isNotEmpty)
+                  if (_showArabicSubtitle)
                     Positioned(
                       left: 12,
                       right: 12,
@@ -3628,7 +3710,7 @@ void _playSoftAlertChime() {
                         child: Directionality(
                           textDirection: TextDirection.rtl,
                           child: Text(
-                            _currentArabicSubtitle,
+                            _currentArabicSubtitle.trim().isNotEmpty ? _currentArabicSubtitle : _t('جاري عرض الترجمة العربية المتزامنة مع الشرح...', 'Live Arabic subtitle synced with narration...'),
                             style: const TextStyle(color: Colors.amberAccent, fontSize: 12.5),
                             textAlign: TextAlign.right,
                           ),
