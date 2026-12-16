@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:record/record.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter_vlc_player/flutter_vlc_player.dart';
 import 'package:flutter/services.dart';
@@ -1270,6 +1271,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   bool _isRecordingVoice = false;
   bool _isTranscribing = false;
   final stt.SpeechToText _speech = stt.SpeechToText();
+  final AudioRecorder _audioRecorder = AudioRecorder();
+  String? _activeRecordPath;
   bool _nativeSttAvailable = false;
   String _liveSpokenText = '';
   bool _isSpeakingNow = false;
@@ -1405,10 +1408,19 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
   }
 
+  void _notifyMic(BuildContext ctx, String msg) {
+    if (!ctx.mounted) return;
+    ScaffoldMessenger.of(ctx).hideCurrentSnackBar();
+    ScaffoldMessenger.of(ctx).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
+    );
+  }
+
   Future<void> _startMicRecording() async {
     if (_isRecordingVoice || _isSending || _isTranscribing) return;
     _recordedPcmBytes.clear();
     _liveSpokenText = '';
+    _activeRecordPath = null;
     setState(() {
       _isSpeakingNow = false;
       _isRecordingVoice = true;
@@ -1451,54 +1463,53 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             }
           },
         );
-        return;
       }
     } catch (_) {
       _nativeSttAvailable = false;
     }
 
-    final recorder = await _findRecorderBinary();
-    if (recorder != null) {
-      try {
-        final args = recorder == 'arecord'
-            ? ['-q', '-f', 'S16_LE', '-r', '16000', '-c', '1', '-t', 'raw']
-            : ['--raw', '--format=s16le', '--rate=16000', '--channels=1'];
-        final proc = await Process.start(recorder, args);
-        _recProcess = proc;
-        _recSub = proc.stdout.listen(_onAudioChunk);
-      } catch (_) {}
+    try {
+      final hasPerm = await _audioRecorder.hasPermission();
+      if (hasPerm) {
+        final tmpPath = '${Directory.systemTemp.path}/net_ai_mic_${DateTime.now().millisecondsSinceEpoch}.wav';
+        await _audioRecorder.start(
+          const RecordConfig(
+            encoder: AudioEncoder.wav,
+            sampleRate: 16000,
+            numChannels: 1,
+          ),
+          path: tmpPath,
+        );
+        _activeRecordPath = tmpPath;
+      }
+    } catch (_) {
+      _activeRecordPath = null;
     }
   }
 
-  void _notifyMic(BuildContext ctx, String msg) {
-  if (!ctx.mounted) return;
-  ScaffoldMessenger.of(ctx).hideCurrentSnackBar();
-  ScaffoldMessenger.of(ctx).showSnackBar(
-    SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
-  );
-}
-
   Future<String> _stopMicAndTranscribe() async {
-    final usedNative = _nativeSttAvailable;
-    if (usedNative) {
+    String spoken = '';
+    if (_nativeSttAvailable) {
       try {
         await _speech.stop();
       } catch (_) {}
       await Future.delayed(const Duration(milliseconds: 220));
-      final spoken = _liveSpokenText.trim();
+      spoken = _liveSpokenText.trim();
       _liveSpokenText = '';
-      if (mounted) {
-        setState(() {
-          _isRecordingVoice = false;
-          _isSpeakingNow = false;
-          _isTranscribing = false;
-        });
-      }
-      if (spoken.isNotEmpty) return spoken;
     }
 
+    String? recPath = _activeRecordPath;
+    _activeRecordPath = null;
+    try {
+      if (await _audioRecorder.isRecording()) {
+        final stoppedPath = await _audioRecorder.stop();
+        if (stoppedPath != null && stoppedPath.isNotEmpty) {
+          recPath = stoppedPath;
+        }
+      }
+    } catch (_) {}
+
     _stopRecProcessQuietly();
-    await Future.delayed(const Duration(milliseconds: 120));
     final pcmCopy = List<int>.from(_recordedPcmBytes);
     _recordedPcmBytes.clear();
 
@@ -1506,63 +1517,71 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       setState(() {
         _isRecordingVoice = false;
         _isSpeakingNow = false;
-        _isTranscribing = pcmCopy.length > 800;
+        _isTranscribing = spoken.isEmpty && (recPath != null || pcmCopy.length > 800);
       });
     }
 
-    if (pcmCopy.length <= 800) {
+    if (spoken.isNotEmpty) {
       if (mounted) setState(() => _isTranscribing = false);
-      return '';
+      if (recPath != null) {
+        try {
+          final f = File(recPath);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+      return spoken;
     }
 
     try {
-      final wavBytes = _buildWavBytes(pcmCopy, sampleRate: 16000, channels: 1);
-      final resp = await http
-          .post(
-            Uri.parse('${widget.backendUrl}/transcribe'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'audio_base64': base64Encode(wavBytes),
-              'mime_type': 'audio/wav',
-              'lang': widget.isArabic ? 'ar' : 'en',
-            }),
-          )
-          .timeout(const Duration(seconds: 45));
-
-      if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body);
-        final txt = (data is Map ? (data['text'] ?? '') : '').toString().trim();
-        if (txt.isEmpty && mounted && context.mounted) {
-          _notifyMic(
-            context,
-            _t(
-              'لم يتم التقاط كلام واضح، حاول التحدث بوضوح.',
-              'No clear speech detected, please speak clearly.',
-            ),
-          );
+      List<int>? wavBytes;
+      if (recPath != null) {
+        final f = File(recPath);
+        if (await f.exists()) {
+          final bytes = await f.readAsBytes();
+          try {
+            await f.delete();
+          } catch (_) {}
+          if (bytes.length > 1200) {
+            wavBytes = bytes;
+          }
         }
-        return txt;
-      } else if (mounted && context.mounted) {
-        _notifyMic(
-          context,
-          _t(
-            'تعذر تحويل الصوت (HTTP ${resp.statusCode}).',
-            'Speech-to-text failed (HTTP ${resp.statusCode}).',
-          ),
-        );
       }
-    } catch (e) {
-      if (mounted && context.mounted) {
-        _notifyMic(
-          context,
-          _t(
-            'تعذر الاتصال بخدمة تحويل الصوت: $e',
-            'Could not reach speech-to-text service: $e',
-          ),
-        );
+      if (wavBytes == null && pcmCopy.length > 800) {
+        wavBytes = _buildWavBytes(pcmCopy, sampleRate: 16000, channels: 1);
       }
+
+      if (wavBytes != null && wavBytes.isNotEmpty) {
+        final resp = await http
+            .post(
+              Uri.parse('${widget.backendUrl}/transcribe'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'audio_base64': base64Encode(wavBytes),
+                'mime_type': 'audio/wav',
+                'lang': widget.isArabic ? 'ar' : 'en',
+              }),
+            )
+            .timeout(const Duration(seconds: 45));
+
+        if (resp.statusCode == 200) {
+          final data = jsonDecode(resp.body);
+          final txt = (data is Map ? (data['text'] ?? '') : '').toString().trim();
+          if (txt.isNotEmpty) return txt;
+        }
+      }
+    } catch (_) {
     } finally {
       if (mounted) setState(() => _isTranscribing = false);
+    }
+
+    if (mounted && context.mounted) {
+      _notifyMic(
+        context,
+        _t(
+          'لم يتم التقاط صوت واضح؛ تأكد من المايك وأعد المحاولة.',
+          'No clear voice captured; check your microphone and try again.',
+        ),
+      );
     }
     return '';
   }
