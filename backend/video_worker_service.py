@@ -843,18 +843,58 @@ class _AskChatReq(BaseModel):
     images: Any = Field(default_factory=list)
 
 
-def _collect_env_keys(prefixes: tuple[str, ...]) -> list[str]:
-    found: list[str] = []
-    for k, v in os.environ.items():
-        ku = k.upper()
-        if any(ku.startswith(p.upper()) for p in prefixes):
-            val = str(v or "").strip().strip('"').strip("'")
-            if val:
-                for part in val.replace(",", " ").split():
-                    p_clean = part.strip().strip('"').strip("'")
-                    if p_clean and p_clean not in found:
-                        found.append(p_clean)
-    return found
+def _extract_image_parts(req: Any) -> list[dict[str, str]]:
+    parts: list[dict[str, str]] = []
+    def _clean_b64(raw: str) -> str:
+        s = str(raw or "").strip()
+        if "," in s and s.lower().startswith("data:"):
+            s = s.split(",", 1)[1].strip()
+        return s
+
+    single_b64 = _clean_b64(getattr(req, "image_base64", "") or "")
+    single_mime = str(getattr(req, "image_mime_type", "") or "image/jpeg").strip() or "image/jpeg"
+    if single_b64:
+        parts.append({"data": single_b64, "mime_type": single_mime})
+
+    imgs = getattr(req, "images", None)
+    if isinstance(imgs, list):
+        for item in imgs:
+            if isinstance(item, dict):
+                b = _clean_b64(item.get("data") or item.get("base64") or item.get("image_base64") or "")
+                m = str(item.get("mime_type") or item.get("mime") or "image/jpeg").strip() or "image/jpeg"
+                if b:
+                    parts.append({"data": b, "mime_type": m})
+            elif isinstance(item, str):
+                b = _clean_b64(item)
+                if b:
+                    parts.append({"data": b, "mime_type": "image/jpeg"})
+    return parts
+
+
+def _ordered_chat_gemini_keys() -> list[str]:
+    ordered: list[str] = []
+    for name in ("Google_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "Google_API_KEY2", "GOOGLE_API_KEY2", "GEMINI_API_KEY2"):
+        v = str(os.environ.get(name) or "").strip().strip('"').strip("'")
+        if v and v not in ordered:
+            ordered.append(v)
+    try:
+        from ai_keys_manager import get_active_gemini_keys  # type: ignore
+        for k in (get_active_gemini_keys() or []):
+            ks = str(k or "").strip()
+            if ks and ks not in ordered:
+                ordered.append(ks)
+    except Exception:
+        pass
+    return ordered
+
+
+def _ordered_quiz_gemini_keys() -> list[str]:
+    ordered: list[str] = []
+    for name in ("Google_API_KEY2", "GOOGLE_API_KEY2", "GEMINI_API_KEY2", "Google_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        v = str(os.environ.get(name) or "").strip().strip('"').strip("'")
+        if v and v not in ordered:
+            ordered.append(v)
+    return ordered
 
 
 def _call_gemini_chat(
@@ -862,34 +902,15 @@ def _call_gemini_chat(
     system_instruction: str,
     image_parts: list[dict[str, str]] | None = None,
 ) -> str:
-    keys: list[str] = []
-    try:
-        from ai_keys_manager import get_active_gemini_keys  # type: ignore
-        for k in (get_active_gemini_keys() or []):
-            ks = str(k or "").strip()
-            if ks and ks not in keys:
-                keys.append(ks)
-    except Exception:
-        pass
-
-    for ek in _collect_env_keys(("GEMINI_API_KEY", "GOOGLE_API_KEY")):
-        if ek not in keys:
-            keys.append(ek)
-
+    keys = _ordered_chat_gemini_keys()
     if not keys:
-        raise RuntimeError("No Gemini/Google API keys found in environment.")
+        raise RuntimeError("No Gemini/Google API keys found for chat.")
 
-    preferred_models: list[str] = []
-    for m_env in (
-        os.environ.get("GEMINI_CHAT_MODEL"),
-        os.environ.get("GEMINI_MODEL"),
-        "gemini-2.5-flash",
+    models = [
+        (os.environ.get("GEMINI_CHAT_MODEL") or os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip(),
         "gemini-2.0-flash",
-        "gemini-1.5-flash",
-    ):
-        ms = str(m_env or "").strip()
-        if ms and ms not in preferred_models:
-            preferred_models.append(ms)
+    ]
+    models = [m for i, m in enumerate(models) if m and m not in models[:i]]
 
     contents: list[dict[str, Any]] = []
     for m in messages:
@@ -921,9 +942,8 @@ def _call_gemini_chat(
     import json as _json
 
     last_err: Exception | None = None
-
     for api_key in keys:
-        for model_name in preferred_models:
+        for model_name in models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
             payload = {
                 "system_instruction": {"parts": [{"text": system_instruction}]},
@@ -937,7 +957,7 @@ def _call_gemini_chat(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req_obj, timeout=14) as resp:
+                with urllib.request.urlopen(req_obj, timeout=12) as resp:
                     body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                     cands = body.get("candidates") or []
                     if cands:
@@ -949,11 +969,10 @@ def _call_gemini_chat(
             except urllib.error.HTTPError as he:
                 err_txt = ""
                 try:
-                    err_txt = he.read().decode("utf-8", errors="ignore")[:250]
+                    err_txt = he.read().decode("utf-8", errors="ignore")[:200]
                 except Exception:
                     pass
                 last_err = RuntimeError(f"Gemini HTTP {he.code} ({model_name}): {err_txt}")
-                # إذا كان النموذج غير موجود لهذا المفتاح، انتقل للنموذج التالي؛ وإلا انتقل للمفتاح التالي
                 if he.code == 404:
                     continue
                 break
@@ -961,7 +980,80 @@ def _call_gemini_chat(
                 last_err = exc
                 break
 
-    raise (last_err or RuntimeError("All Gemini API keys/models failed."))
+    raise (last_err or RuntimeError("All chat Gemini keys failed."))
+
+
+def _call_groq_chat(
+    messages: list[dict[str, Any]],
+    temperature: float = 0.2,
+    max_tokens: int = 1100,
+) -> str:
+    keys: list[str] = []
+    try:
+        from ai_keys_manager import get_active_groq_keys  # type: ignore
+        for k in (get_active_groq_keys() or []):
+            ks = str(k or "").strip()
+            if ks and ks not in keys:
+                keys.append(ks)
+    except Exception:
+        pass
+    for k_name, v in os.environ.items():
+        if k_name.upper().startswith("GROQ_API_KEY"):
+            for part in str(v or "").replace(",", " ").split():
+                p = part.strip().strip('"').strip("'")
+                if p and p not in keys:
+                    keys.append(p)
+    if not keys:
+        raise RuntimeError("No GROQ_API_KEY found.")
+
+    norm_msgs: list[dict[str, str]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user").strip().lower()
+        if role not in ("system", "user", "assistant"):
+            role = "assistant" if role in ("model", "bot", "ai") else "user"
+        txt = str(m.get("content") or "").strip()
+        if txt:
+            norm_msgs.append({"role": role, "content": txt})
+
+    import urllib.request
+    import urllib.error
+    import json as _json
+
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    last_err: Exception | None = None
+    for api_key in keys:
+        for model_name in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            payload = {
+                "model": model_name,
+                "messages": norm_msgs,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            req_obj = urllib.request.Request(
+                url,
+                data=_json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req_obj, timeout=11) as resp:
+                    body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    choices = body.get("choices") or []
+                    if choices:
+                        txt = str(((choices[0].get("message") or {}).get("content")) or "").strip()
+                        if txt:
+                            return txt
+            except urllib.error.HTTPError as he:
+                last_err = RuntimeError(f"Groq HTTP {he.code} ({model_name})")
+                if he.code == 404:
+                    continue
+                break
+            except Exception as exc:
+                last_err = exc
+                break
+    raise (last_err or RuntimeError("All Groq keys failed."))
 
 
 @app.post("/ask")
@@ -1206,12 +1298,14 @@ def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
 @app.post("/quiz/generate")
 @app.post("/generate_quiz")
 async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
-    import re as _re
-    data = payload if isinstance(payload, dict) else {}
+    import json as _json
+    import urllib.request as _ur
+    import urllib.error as _ue
 
+    data = payload if isinstance(payload, dict) else {}
     raw_count = data.get("count", data.get("num_questions", data.get("limit", 10)))
     try:
-        count = max(1, min(60, int(raw_count or 10)))
+        count = max(1, min(40, int(raw_count or 10)))
     except Exception:
         count = 10
 
@@ -1237,53 +1331,134 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
         if parsed_chs:
             chapters_list = parsed_chs
     elif isinstance(raw_chapters, (int, str)):
-        nums = [int(x) for x in _re.findall(r"\d+", str(raw_chapters)) if 1 <= int(x) <= 6]
+        nums = [int(x) for x in re.findall(r"\d+", str(raw_chapters)) if 1 <= int(x) <= 6]
         if nums:
             chapters_list = nums
 
     try:
         from quiz_bank_adaptor import select_bank_sample, _light_fallback_adjust  # type: ignore
+        seed_items = select_bank_sample(count=min(max(count, 6), 12), chapters=chapters_list)
+        if q_type_raw in ("mcq", "solve") and seed_items:
+            filt = [q for q in seed_items if str(q.get("type") or "").strip().lower() == q_type_raw]
+            if filt:
+                seed_items = filt
 
-        base_items = select_bank_sample(count=count, chapters=chapters_list)
+        compact_seeds = [
+            {
+                "chapter": q.get("chapter", 1),
+                "type": q.get("type", "mcq"),
+                "question": str(q.get("question") or "")[:240],
+                "options": q.get("options") if isinstance(q.get("options"), list) else [],
+                "answer": str(q.get("answer") or "")[:180],
+            }
+            for q in seed_items[:8]
+        ]
 
-        if q_type_raw in ("mcq", "solve") and base_items:
-            filtered = [q for q in base_items if str(q.get("type") or "").strip().lower() == q_type_raw]
-            if len(filtered) < count:
-                extra = select_bank_sample(count=count * 4, chapters=chapters_list)
-                seen_q = {f"{x.get('chapter')}::{str(x.get('question') or '').strip().lower()}" for x in filtered}
-                for eq in extra:
-                    if str(eq.get("type") or "").strip().lower() == q_type_raw:
-                        kq = f"{eq.get('chapter')}::{str(eq.get('question') or '').strip().lower()}"
-                        if kq not in seen_q:
-                            filtered.append(eq)
-                            seen_q.add(kq)
-                    if len(filtered) >= count:
-                        break
-            if filtered:
-                base_items = filtered[:count]
+        prompt_txt = (
+            f"Generate {count} brand-new Computer Networks (NES 312) quiz questions inspired by the ideas, "
+            f"difficulty ({diff_raw}), and chapters ({chapters_list or [1,2,3,4,5,6]}) of these reference bank items, "
+            f"without copying them word-for-word. Question type mode: {q_type_raw}.\n"
+            f"Return ONLY a valid JSON array of objects with keys: "
+            f"chapter (int 1-6), type ('mcq' or 'solve'), question (str), options (list of 4 strings for mcq or []), answer (str), explanation (str).\n"
+            f"Reference items: {_json.dumps(compact_seeds, ensure_ascii=False)}"
+        )
 
-        adapted = _light_fallback_adjust(base_items, difficulty=diff_raw)
-        for idx, item in enumerate(adapted, start=1):
-            item["id"] = idx
-            item["difficulty"] = diff_raw
+        generated: list[dict[str, Any]] = []
+        for g_key in _ordered_quiz_gemini_keys():
+            if generated:
+                break
+            for m_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={g_key}"
+                    req_obj = _ur.Request(
+                        url,
+                        data=_json.dumps({
+                            "contents": [{"role": "user", "parts": [{"text": prompt_txt}]}],
+                            "generationConfig": {"temperature": 0.65, "maxOutputTokens": 2600},
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with _ur.urlopen(req_obj, timeout=8) as resp:
+                        body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                        cands = body.get("candidates") or []
+                        if cands:
+                            parts = ((cands[0].get("content") or {}).get("parts") or [])
+                            txt = "\n".join([str(p.get("text") or "") for p in parts if isinstance(p, dict)]).strip()
+                            parsed = _extract_quiz_questions_robust(txt)
+                            if parsed:
+                                generated = parsed
+                                break
+                except Exception:
+                    continue
 
+        if not generated:
+            try:
+                g_txt = await asyncio.to_thread(
+                    _call_groq_chat,
+                    [{"role": "user", "content": prompt_txt}],
+                    0.6,
+                    2200,
+                )
+                generated = _extract_quiz_questions_robust(g_txt)
+            except Exception:
+                generated = []
+
+        if generated:
+            normed: list[dict[str, Any]] = []
+            for idx, item in enumerate(generated[:count], start=1):
+                if not isinstance(item, dict) or not str(item.get("question") or "").strip():
+                    continue
+                ch_val = item.get("chapter", chapters_list[0] if chapters_list else 1)
+                try:
+                    ch_int = int(re.findall(r"\d+", str(ch_val))[0])
+                    if not (1 <= ch_int <= 6):
+                        ch_int = chapters_list[0] if chapters_list else 1
+                except Exception:
+                    ch_int = chapters_list[0] if chapters_list else 1
+                qt = str(item.get("type") or ("mcq" if item.get("options") else "solve")).strip().lower()
+                if qt not in ("mcq", "solve"):
+                    qt = "mcq"
+                opts = item.get("options") if isinstance(item.get("options"), list) else []
+                if qt == "mcq" and len(opts) < 2:
+                    opts = ["Option A", "Option B", "Option C", "Option D"]
+                normed.append({
+                    "id": idx,
+                    "chapter": ch_int,
+                    "type": qt,
+                    "difficulty": diff_raw,
+                    "question": str(item.get("question")).strip(),
+                    "options": [str(o) for o in opts],
+                    "answer": str(item.get("answer") or "").strip(),
+                    "explanation": str(item.get("explanation") or "").strip(),
+                })
+            if len(normed) >= min(count, 3):
+                return {
+                    "ok": True,
+                    "source": "nes312_bank_inspired_generated",
+                    "difficulty": diff_raw,
+                    "question_type": q_type_raw,
+                    "count": len(normed),
+                    "questions": normed,
+                    "quiz": normed,
+                }
+
+        # رجوع فوري من البنك المحلي عند تعثر أو بطء المزود الخارجي
+        fallback_items = _light_fallback_adjust(select_bank_sample(count=count, chapters=chapters_list), difficulty=diff_raw)
+        for idx, it in enumerate(fallback_items, start=1):
+            it["id"] = idx
+            it["difficulty"] = diff_raw
         return {
             "ok": True,
-            "source": "quiz_bank_cache_fast_local",
+            "source": "quiz_bank_cache_instant_fallback",
             "difficulty": diff_raw,
             "question_type": q_type_raw,
-            "count": len(adapted),
-            "questions": adapted,
-            "quiz": adapted,
+            "count": len(fallback_items),
+            "questions": fallback_items,
+            "quiz": fallback_items,
         }
     except Exception as exc:
-        return {
-            "ok": False,
-            "source": "quiz_bank_cache_error",
-            "detail": str(exc),
-            "questions": [],
-            "quiz": [],
-        }
+        return {"ok": False, "source": "quiz_error", "detail": str(exc), "questions": [], "quiz": []}
 
 
 def _load_local_quiz_bank_questions(chapter=None, difficulty=None, q_type=None, limit=10):
