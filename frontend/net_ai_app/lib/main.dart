@@ -1320,7 +1320,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   String? _quizError;
   String? _quizErrorKind;
   List<dynamic> _quizQuestions = [];
-      _quizQuestions.shuffle();
   final Map<int, String> _selectedMcqAnswers = {};
   final Set<int> _revealedAnswers = {};
 
