@@ -19,7 +19,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 const String kChatBackendUrl = 'https://net-ai.onrender.com';
-const String kVideoWorkerUrl = 'https://net-ai-backend.onrender.com';
+const String kVideoWorkerUrl = 'https://net-ai.onrender.com';
 const String kDefaultBackendUrl = kChatBackendUrl;
 const int kMaxImagesPerMessage = 3;
 
@@ -1320,6 +1320,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   String? _quizError;
   String? _quizErrorKind;
   List<dynamic> _quizQuestions = [];
+      _quizQuestions.shuffle();
   final Map<int, String> _selectedMcqAnswers = {};
   final Set<int> _revealedAnswers = {};
 
