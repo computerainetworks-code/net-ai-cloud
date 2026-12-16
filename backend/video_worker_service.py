@@ -1060,10 +1060,10 @@ def _call_groq_chat(
 async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     extra_data = req.model_dump() if hasattr(req, "model_dump") else {}
     user_q = (
-        req.prompt
-        or req.message
-        or req.question
-        or req.text
+        str(req.prompt or "")
+        or str(req.message or "")
+        or str(req.question or "")
+        or str(req.text or "")
         or str(extra_data.get("query") or extra_data.get("input") or "")
     ).strip()
 
@@ -1085,17 +1085,12 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
 
     sys_prompt = (
         "You are net.AI, a strict teaching assistant exclusively for Computer Networks (NES 312).\n"
-        "- STRICT SCOPE RULE: Answer ONLY topics belonging to Computer Networks (NES 312), such as OSI/TCP-IP models, "
-        "Ethernet/MAC/ARP, IPv4/IPv6/CIDR/subnetting, routing (RIP/OSPF/BGP), TCP/UDP (3-way handshake, congestion/flow control, "
-        "Seq/Ack, sliding window), DNS/HTTP/DHCP/NAT, sockets, latency/throughput/RTT, and network diagrams/calculations.\n"
-        "- If a question is outside Computer Networks (NES 312), politely decline answering from outside the course material "
-        "and ask the user to ask a question from NES 312.\n"
+        "- STRICT SCOPE RULE: Answer ONLY topics belonging to Computer Networks (NES 312). "
+        "If a question is outside Computer Networks (NES 312), politely decline answering from outside the course material.\n"
         "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
         "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
         "- When an image is provided, inspect all text, IPs, masks, arrows, and labels carefully before answering.\n"
-        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram (like TCP 3-way handshake, "
-        "subnetting/IP path, routing, or protocol flow) genuinely clarifies the NES 312 explanation. Never add diagrams to every message.\n"
-        "- When including numbers, IPs, subnets, ports, or Seq/Ack values from the user's question, preserve every number and IP accurately."
+        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram genuinely clarifies the NES 312 explanation."
     )
 
     msgs: list[dict[str, Any]] = []
@@ -1122,7 +1117,9 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
             clean_reply = str(reply_text).strip()
             return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "provider": "gemini"}
     except Exception as gem_exc:
-        errors.append(f"gemini: {gem_exc}")
+        err_s = f"gemini: {gem_exc}"
+        errors.append(err_s)
+        print("[ASK_CHAT_GEMINI_ERR]", err_s)
 
     try:
         groq_msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
@@ -1132,20 +1129,18 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
             if t:
                 groq_msgs.append({"role": "assistant" if r == "model" else r, "content": t})
         if img_parts:
-            groq_msgs[-1]["content"] += "\n[Note: An image was attached; answer strictly within NES 312.]"
+            groq_msgs[-1]["content"] += "\n[Note: Images were attached; answer strictly within NES 312.]"
         fallback_reply = await asyncio.to_thread(_call_groq_chat, groq_msgs, 0.15)
         if fallback_reply and str(fallback_reply).strip():
             clean_reply = str(fallback_reply).strip()
             return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "provider": "groq"}
     except Exception as groq_exc:
-        errors.append(f"groq: {groq_exc}")
+        err_s = f"groq: {groq_exc}"
+        errors.append(err_s)
+        print("[ASK_CHAT_GROQ_ERR]", err_s)
 
-    # رد آمن ومباشر بدل إرجاع 502 خام للتطبيق وتعطيل الشات
-    safe_msg = (
-        "تعذر الوصول إلى مزود الذكاء الاصطناعي مؤقتاً، يرجى المحاولة مرة أخرى بعد قليل."
-        if (req.lang or "").lower().startswith("ar")
-        else "AI provider is temporarily busy or unreachable. Please try again in a moment."
-    )
+    short_reason = " | ".join(errors[-2:]) if errors else "No active provider key succeeded"
+    safe_msg = f"AI provider error: {short_reason[:260]}"
     return {
         "ok": False,
         "degraded": True,
@@ -1300,18 +1295,17 @@ def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
 async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
     import json as _json
     import urllib.request as _ur
-    import urllib.error as _ue
 
     data = payload if isinstance(payload, dict) else {}
     raw_count = data.get("count", data.get("num_questions", data.get("limit", 10)))
     try:
-        count = max(1, min(40, int(raw_count or 10)))
+        count = max(1, min(30, int(raw_count or 10)))
     except Exception:
         count = 10
 
-    diff_raw = str(data.get("difficulty") or "hard").strip().lower()
+    diff_raw = str(data.get("difficulty") or "medium").strip().lower()
     if diff_raw not in ("easy", "medium", "hard"):
-        diff_raw = "hard"
+        diff_raw = "medium"
 
     q_type_raw = str(data.get("question_type") or data.get("type") or "mixed").strip().lower()
     if q_type_raw not in ("mcq", "solve", "mixed"):
@@ -1337,11 +1331,17 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
 
     try:
         from quiz_bank_adaptor import select_bank_sample, _light_fallback_adjust  # type: ignore
-        seed_items = select_bank_sample(count=min(max(count, 6), 12), chapters=chapters_list)
+        seed_items = select_bank_sample(count=max(count, 6), chapters=chapters_list)
         if q_type_raw in ("mcq", "solve") and seed_items:
             filt = [q for q in seed_items if str(q.get("type") or "").strip().lower() == q_type_raw]
             if filt:
                 seed_items = filt
+
+        diff_guide = {
+            "easy": "Make questions clear, direct, and foundational for beginners with straightforward calculations/concepts.",
+            "medium": "Keep a balanced undergraduate NES 312 difficulty similar to standard course quizzes and homework.",
+            "hard": "Make questions significantly deeper, trickier, and more analytical/multi-step while staying strictly in NES 312.",
+        }[diff_raw]
 
         compact_seeds = [
             {
@@ -1350,17 +1350,17 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 "question": str(q.get("question") or "")[:240],
                 "options": q.get("options") if isinstance(q.get("options"), list) else [],
                 "answer": str(q.get("answer") or "")[:180],
+                "explanation": str(q.get("explanation") or "")[:180],
             }
-            for q in seed_items[:8]
+            for q in seed_items[:count]
         ]
 
         prompt_txt = (
-            f"Generate {count} brand-new Computer Networks (NES 312) quiz questions inspired by the ideas, "
-            f"difficulty ({diff_raw}), and chapters ({chapters_list or [1,2,3,4,5,6]}) of these reference bank items, "
-            f"without copying them word-for-word. Question type mode: {q_type_raw}.\n"
-            f"Return ONLY a valid JSON array of objects with keys: "
+            f"Take these reference NES 312 bank questions and modify/adapt them into {count} refined questions "
+            f"matching difficulty='{diff_raw}' ({diff_guide}), chapters={chapters_list or [1,2,3,4,5,6]}, and type='{q_type_raw}'.\n"
+            f"Return ONLY a valid JSON array of {count} objects with exact keys: "
             f"chapter (int 1-6), type ('mcq' or 'solve'), question (str), options (list of 4 strings for mcq or []), answer (str), explanation (str).\n"
-            f"Reference items: {_json.dumps(compact_seeds, ensure_ascii=False)}"
+            f"Bank questions to adapt: {_json.dumps(compact_seeds, ensure_ascii=False)}"
         )
 
         generated: list[dict[str, Any]] = []
@@ -1374,12 +1374,12 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                         url,
                         data=_json.dumps({
                             "contents": [{"role": "user", "parts": [{"text": prompt_txt}]}],
-                            "generationConfig": {"temperature": 0.65, "maxOutputTokens": 2600},
+                            "generationConfig": {"temperature": 0.55, "maxOutputTokens": 3000},
                         }).encode("utf-8"),
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with _ur.urlopen(req_obj, timeout=8) as resp:
+                    with _ur.urlopen(req_obj, timeout=14) as resp:
                         body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                         cands = body.get("candidates") or []
                         if cands:
@@ -1389,7 +1389,8 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                             if parsed:
                                 generated = parsed
                                 break
-                except Exception:
+                except Exception as ge:
+                    print("[QUIZ_GEMINI_ERR]", m_name, ge)
                     continue
 
         if not generated:
@@ -1397,11 +1398,12 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 g_txt = await asyncio.to_thread(
                     _call_groq_chat,
                     [{"role": "user", "content": prompt_txt}],
-                    0.6,
-                    2200,
+                    0.5,
+                    2600,
                 )
                 generated = _extract_quiz_questions_robust(g_txt)
-            except Exception:
+            except Exception as qge:
+                print("[QUIZ_GROQ_ERR]", qge)
                 generated = []
 
         if generated:
@@ -1432,10 +1434,10 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     "answer": str(item.get("answer") or "").strip(),
                     "explanation": str(item.get("explanation") or "").strip(),
                 })
-            if len(normed) >= min(count, 3):
+            if normed:
                 return {
                     "ok": True,
-                    "source": "nes312_bank_inspired_generated",
+                    "source": "nes312_bank_adapted_by_api",
                     "difficulty": diff_raw,
                     "question_type": q_type_raw,
                     "count": len(normed),
@@ -1443,14 +1445,13 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     "quiz": normed,
                 }
 
-        # رجوع فوري من البنك المحلي عند تعثر أو بطء المزود الخارجي
         fallback_items = _light_fallback_adjust(select_bank_sample(count=count, chapters=chapters_list), difficulty=diff_raw)
         for idx, it in enumerate(fallback_items, start=1):
             it["id"] = idx
             it["difficulty"] = diff_raw
         return {
             "ok": True,
-            "source": "quiz_bank_cache_instant_fallback",
+            "source": "quiz_bank_cache_fallback",
             "difficulty": diff_raw,
             "question_type": q_type_raw,
             "count": len(fallback_items),

@@ -494,6 +494,33 @@ class _SequenceDiagramPainter extends CustomPainter {
       oldDelegate.seq != seq || oldDelegate.isDark != isDark;
 }
 
+
+String _formatQuizChapterTitle(dynamic rawChapter, bool isArabic) {
+  final s = (rawChapter ?? '').toString().trim();
+  final m = RegExp(r'\d+').firstMatch(s);
+  final numStr = m?.group(0);
+  const arNames = {
+    '1': 'الشابتر 1: مقدمة الشبكات',
+    '2': 'الشابتر 2: طبقة التطبيق',
+    '3': 'الشابتر 3: طبقة النقل',
+    '4': 'الشابتر 4: طبقة الشبكة (Data Plane)',
+    '5': 'الشابتر 5: التوجيه (Control Plane)',
+    '6': 'الشابتر 6: طبقة الربط والـ LAN',
+  };
+  const enNames = {
+    '1': 'Chapter 1: Networking Basics',
+    '2': 'Chapter 2: Application Layer',
+    '3': 'Chapter 3: Transport Layer',
+    '4': 'Chapter 4: Network Layer',
+    '5': 'Chapter 5: Routing & Control',
+    '6': 'Chapter 6: Link Layer & LAN',
+  };
+  if (numStr != null) {
+    return isArabic ? (arNames[numStr] ?? 'الشابتر $numStr') : (enNames[numStr] ?? 'Chapter $numStr');
+  }
+  return s.isEmpty ? (isArabic ? 'شابتر الشبكات' : 'NES 312 Chapter') : s;
+}
+
 String _cleanQuizDisplayText(String input) {
   var s = _cleanDisplayText(input);
   s = s.replaceAll('\ufffd', '');
