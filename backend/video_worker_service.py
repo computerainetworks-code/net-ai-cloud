@@ -843,26 +843,53 @@ class _AskChatReq(BaseModel):
     images: Any = Field(default_factory=list)
 
 
+def _collect_env_keys(prefixes: tuple[str, ...]) -> list[str]:
+    found: list[str] = []
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if any(ku.startswith(p.upper()) for p in prefixes):
+            val = str(v or "").strip().strip('"').strip("'")
+            if val:
+                for part in val.replace(",", " ").split():
+                    p_clean = part.strip().strip('"').strip("'")
+                    if p_clean and p_clean not in found:
+                        found.append(p_clean)
+    return found
+
+
 def _call_gemini_chat(
     messages: list[dict[str, Any]],
     system_instruction: str,
     image_parts: list[dict[str, str]] | None = None,
 ) -> str:
-    api_key = (
-        os.environ.get("GEMINI_API_KEY")
-        or os.environ.get("Gemini_API_KEY")
-        or os.environ.get("GOOGLE_API_KEY")
-        or os.environ.get("Google_API_KEY")
-        or ""
-    ).strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY / GOOGLE_API_KEY is missing in environment.")
+    keys: list[str] = []
+    try:
+        from ai_keys_manager import get_active_gemini_keys  # type: ignore
+        for k in (get_active_gemini_keys() or []):
+            ks = str(k or "").strip()
+            if ks and ks not in keys:
+                keys.append(ks)
+    except Exception:
+        pass
 
-    model_name = (
-        os.environ.get("GEMINI_CHAT_MODEL")
-        or os.environ.get("GEMINI_MODEL")
-        or "gemini-2.5-flash"
-    ).strip()
+    for ek in _collect_env_keys(("GEMINI_API_KEY", "GOOGLE_API_KEY")):
+        if ek not in keys:
+            keys.append(ek)
+
+    if not keys:
+        raise RuntimeError("No Gemini/Google API keys found in environment.")
+
+    preferred_models: list[str] = []
+    for m_env in (
+        os.environ.get("GEMINI_CHAT_MODEL"),
+        os.environ.get("GEMINI_MODEL"),
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+    ):
+        ms = str(m_env or "").strip()
+        if ms and ms not in preferred_models:
+            preferred_models.append(ms)
 
     contents: list[dict[str, Any]] = []
     for m in messages:
@@ -887,48 +914,54 @@ def _call_gemini_chat(
                 contents.append({"role": "user", "parts": extra_parts})
 
     if not contents:
-        contents = [{"role": "user", "parts": [{"text": "Hello"}]}]
+        contents = [{"role": "user", "parts": [{"text": "Answer strictly within Computer Networks (NES 312)."}]}]
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-    payload = {
-        "system_instruction": {"parts": [{"text": system_instruction}]},
-        "contents": contents,
-        "generationConfig": {"temperature": 0.25},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-    parsed = json.loads(raw)
-    cands = parsed.get("candidates") or []
-    if not cands:
-        raise RuntimeError("Gemini returned no candidates.")
-    parts = ((cands[0].get("content") or {}).get("parts")) or []
-    text_out = "".join(str(pt.get("text") or "") for pt in parts if isinstance(pt, dict)).strip()
-    if not text_out:
-        raise RuntimeError("Gemini returned empty response text.")
-    return text_out
+    import urllib.request
+    import urllib.error
+    import json as _json
 
+    last_err: Exception | None = None
 
-def _extract_image_parts(req: "_AskChatReq") -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
-    if req.image_base64:
-        b64 = req.image_base64.split(",", 1)[-1].strip()
-        if b64:
-            out.append({"data": b64, "mime_type": req.image_mime_type or "image/jpeg"})
-    for item in (req.images or []):
-        if not isinstance(item, dict):
-            continue
-        raw_b64 = str(item.get("base64") or item.get("data") or "").strip()
-        if raw_b64:
-            b64 = raw_b64.split(",", 1)[-1].strip()
-            mime = str(item.get("mime_type") or item.get("mimeType") or "image/jpeg").strip()
-            out.append({"data": b64, "mime_type": mime})
-    return out
+    for api_key in keys:
+        for model_name in preferred_models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            payload = {
+                "system_instruction": {"parts": [{"text": system_instruction}]},
+                "contents": contents,
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200},
+            }
+            req_obj = urllib.request.Request(
+                url,
+                data=_json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req_obj, timeout=14) as resp:
+                    body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    cands = body.get("candidates") or []
+                    if cands:
+                        parts = ((cands[0].get("content") or {}).get("parts") or [])
+                        texts = [str(p.get("text") or "").strip() for p in parts if isinstance(p, dict) and p.get("text")]
+                        joined = "\n".join([t for t in texts if t]).strip()
+                        if joined:
+                            return joined
+            except urllib.error.HTTPError as he:
+                err_txt = ""
+                try:
+                    err_txt = he.read().decode("utf-8", errors="ignore")[:250]
+                except Exception:
+                    pass
+                last_err = RuntimeError(f"Gemini HTTP {he.code} ({model_name}): {err_txt}")
+                # إذا كان النموذج غير موجود لهذا المفتاح، انتقل للنموذج التالي؛ وإلا انتقل للمفتاح التالي
+                if he.code == 404:
+                    continue
+                break
+            except Exception as exc:
+                last_err = exc
+                break
+
+    raise (last_err or RuntimeError("All Gemini API keys/models failed."))
 
 
 @app.post("/ask")
@@ -1173,6 +1206,7 @@ def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
 @app.post("/quiz/generate")
 @app.post("/generate_quiz")
 async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
+    import re as _re
     data = payload if isinstance(payload, dict) else {}
 
     raw_count = data.get("count", data.get("num_questions", data.get("limit", 10)))
@@ -1203,38 +1237,39 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
         if parsed_chs:
             chapters_list = parsed_chs
     elif isinstance(raw_chapters, (int, str)):
-        nums = [int(x) for x in re.findall(r"\d+", str(raw_chapters)) if 1 <= int(x) <= 6]
+        nums = [int(x) for x in _re.findall(r"\d+", str(raw_chapters)) if 1 <= int(x) <= 6]
         if nums:
             chapters_list = nums
 
     try:
-        from quiz_bank_adaptor import select_bank_sample, adapt_questions_for_difficulty  # type: ignore
+        from quiz_bank_adaptor import select_bank_sample, _light_fallback_adjust  # type: ignore
 
         base_items = select_bank_sample(count=count, chapters=chapters_list)
 
         if q_type_raw in ("mcq", "solve") and base_items:
             filtered = [q for q in base_items if str(q.get("type") or "").strip().lower() == q_type_raw]
             if len(filtered) < count:
-                extra = select_bank_sample(count=count * 3, chapters=chapters_list)
+                extra = select_bank_sample(count=count * 4, chapters=chapters_list)
+                seen_q = {f"{x.get('chapter')}::{str(x.get('question') or '').strip().lower()}" for x in filtered}
                 for eq in extra:
                     if str(eq.get("type") or "").strip().lower() == q_type_raw:
-                        key_eq = f"{eq.get('chapter')}::{str(eq.get('question') or '').strip().lower()}"
-                        existing_keys = {f"{x.get('chapter')}::{str(x.get('question') or '').strip().lower()}" for x in filtered}
-                        if key_eq not in existing_keys:
+                        kq = f"{eq.get('chapter')}::{str(eq.get('question') or '').strip().lower()}"
+                        if kq not in seen_q:
                             filtered.append(eq)
+                            seen_q.add(kq)
                     if len(filtered) >= count:
                         break
             if filtered:
                 base_items = filtered[:count]
 
-        adapted = adapt_questions_for_difficulty(base_items, difficulty=diff_raw)
+        adapted = _light_fallback_adjust(base_items, difficulty=diff_raw)
         for idx, item in enumerate(adapted, start=1):
             item["id"] = idx
             item["difficulty"] = diff_raw
 
         return {
             "ok": True,
-            "source": "quiz_bank_cache_local_adapted",
+            "source": "quiz_bank_cache_fast_local",
             "difficulty": diff_raw,
             "question_type": q_type_raw,
             "count": len(adapted),
