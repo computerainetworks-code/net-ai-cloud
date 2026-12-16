@@ -1539,9 +1539,9 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
     except Exception:
         count = 10
 
-    diff_raw = str(data.get("difficulty") or "medium").strip().lower()
-    if diff_raw not in ("easy", "medium", "hard"):
-        diff_raw = "medium"
+    diff_raw = str(data.get("difficulty") or "veryfast").strip().lower()
+    if diff_raw not in ("easy", "veryfast", "hard"):
+        diff_raw = "veryfast"
 
     q_type_raw = str(data.get("question_type") or data.get("type") or "mixed").strip().lower()
     if q_type_raw not in ("mcq", "solve", "mixed"):

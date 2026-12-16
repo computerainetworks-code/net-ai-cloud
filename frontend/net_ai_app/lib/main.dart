@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter_vlc_player/flutter_vlc_player.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -454,17 +455,19 @@ class _SequenceDiagramPainter extends CustomPainter {
       canvas.drawLine(Offset(x2, y), Offset(x2 - 7 * dir, y + 4.5), arrowPaint);
 
       if (st.label.isNotEmpty) {
-        final safeMaxW = (size.width - 32).clamp(100.0, 480.0);
+        final stepIdx = seq.steps.indexOf(st) + 1;
+        final numberedLabel = '$stepIdx. ${st.label}';
+        final safeMaxW = (size.width - 36).clamp(110.0, 500.0);
         final rawMidX = (x1 + x2) / 2;
-        final clampedX = rawMidX.clamp(safeMaxW / 2 + 16, size.width - safeMaxW / 2 - 16);
+        final clampedX = rawMidX.clamp(safeMaxW / 2 + 18, size.width - safeMaxW / 2 - 18);
         _drawText(
           canvas,
-          st.label,
-          Offset(clampedX, y - 14),
+          numberedLabel,
+          Offset(clampedX, y - 15),
           maxWidth: safeMaxW,
           color: textColor,
-          fontSize: 11.0,
-          bold: false,
+          fontSize: 11.2,
+          bold: true,
         );
       }
       y += rowH;
@@ -1266,6 +1269,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   // تسجيل صوتي فعلي: رمادي غامق في الصمت، وأبيض أثناء الكلام
   bool _isRecordingVoice = false;
   bool _isTranscribing = false;
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _nativeSttAvailable = false;
+  String _liveSpokenText = '';
   bool _isSpeakingNow = false;
   Process? _recProcess;
   StreamSubscription<List<int>>? _recSub;
@@ -1274,6 +1280,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   // حالة صفحة الكويزات والفيديوهات
   bool _showMyVideosView = false;
   bool _showArabicSubtitle = true;
+  bool _translateToArabic = true;
   String _currentArabicSubtitle = '';
   bool _isGeneratingVideo = false;
   static const String _myVideosPrefKey = 'net_ai_my_generated_videos_v1';
@@ -1401,10 +1408,54 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   Future<void> _startMicRecording() async {
     if (_isRecordingVoice || _isSending || _isTranscribing) return;
     _recordedPcmBytes.clear();
+    _liveSpokenText = '';
     setState(() {
       _isSpeakingNow = false;
       _isRecordingVoice = true;
     });
+
+    try {
+      final available = await _speech.initialize(
+        onStatus: (status) {
+          if (!mounted) return;
+          if (status == 'listening') {
+            setState(() => _isSpeakingNow = true);
+          } else if (status == 'notListening' || status == 'done') {
+            setState(() => _isSpeakingNow = false);
+          }
+        },
+        onError: (_) {
+          if (mounted) setState(() => _isSpeakingNow = false);
+        },
+      );
+      _nativeSttAvailable = available;
+      if (available) {
+        final locales = await _speech.locales();
+        final wantedPrefix = widget.isArabic ? 'ar' : 'en';
+        String? matchedLocaleId;
+        for (final loc in locales) {
+          if (loc.localeId.toLowerCase().startsWith(wantedPrefix)) {
+            matchedLocaleId = loc.localeId;
+            break;
+          }
+        }
+        await _speech.listen(
+          localeId: matchedLocaleId,
+          listenMode: stt.ListenMode.dictation,
+          partialResults: true,
+          onResult: (res) {
+            final words = res.recognizedWords.trim();
+            if (words.isNotEmpty) {
+              _liveSpokenText = words;
+              if (mounted) setState(() => _isSpeakingNow = true);
+            }
+          },
+        );
+        return;
+      }
+    } catch (_) {
+      _nativeSttAvailable = false;
+    }
 
     final recorder = await _findRecorderBinary();
     if (recorder != null) {
@@ -1428,6 +1479,24 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 }
 
   Future<String> _stopMicAndTranscribe() async {
+    final usedNative = _nativeSttAvailable;
+    if (usedNative) {
+      try {
+        await _speech.stop();
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 220));
+      final spoken = _liveSpokenText.trim();
+      _liveSpokenText = '';
+      if (mounted) {
+        setState(() {
+          _isRecordingVoice = false;
+          _isSpeakingNow = false;
+          _isTranscribing = false;
+        });
+      }
+      if (spoken.isNotEmpty) return spoken;
+    }
+
     _stopRecProcessQuietly();
     await Future.delayed(const Duration(milliseconds: 120));
     final pcmCopy = List<int>.from(_recordedPcmBytes);
@@ -1463,16 +1532,34 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body);
         final txt = (data is Map ? (data['text'] ?? '') : '').toString().trim();
-        if (txt.isEmpty && mounted) {
-          if (context.mounted) _notifyMic(context, _t('لم يتم التقاط كلام واضح، حاول التحدث بوضوح.', 'No clear speech detected, please speak clearly.'));
+        if (txt.isEmpty && mounted && context.mounted) {
+          _notifyMic(
+            context,
+            _t(
+              'لم يتم التقاط كلام واضح، حاول التحدث بوضوح.',
+              'No clear speech detected, please speak clearly.',
+            ),
+          );
         }
         return txt;
-      } else if (mounted) {
-        if (context.mounted) _notifyMic(context, _t('تعذر تحويل الصوت (HTTP ${resp.statusCode}).', 'Speech-to-text failed (HTTP ${resp.statusCode}).'));
+      } else if (mounted && context.mounted) {
+        _notifyMic(
+          context,
+          _t(
+            'تعذر تحويل الصوت (HTTP ${resp.statusCode}).',
+            'Speech-to-text failed (HTTP ${resp.statusCode}).',
+          ),
+        );
       }
     } catch (e) {
-      if (mounted) {
-        if (context.mounted) _notifyMic(context, _t('تعذر الاتصال بخدمة تحويل الصوت: \$e', 'Could not reach speech-to-text service: \$e'));
+      if (mounted && context.mounted) {
+        _notifyMic(
+          context,
+          _t(
+            'تعذر الاتصال بخدمة تحويل الصوت: $e',
+            'Could not reach speech-to-text service: $e',
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _isTranscribing = false);
@@ -2409,7 +2496,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           item.forEach((k, v) {
             if (k != null && v != null) map[k.toString()] = v.toString();
           });
-          if ((map['topic'] ?? '').isNotEmpty && (map['url'] ?? '').isNotEmpty) {
+          if ((map['topic'] ?? '').isNotEmpty && ((map['url'] ?? '').isNotEmpty || (map['local_path'] ?? '').isNotEmpty || (map['id'] ?? '').isNotEmpty)) {
             list.add(map);
           }
         }
@@ -3253,6 +3340,31 @@ void _playSoftAlertChime() {
     });
     await _saveMyGeneratedVideos();
   }
+  Future<String> _translateSubtitleText(String text) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return '';
+    if (!_translateToArabic) return clean;
+    if (RegExp(r'[\u0600-\u06FF]').hasMatch(clean)) return clean;
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${widget.backendUrl}/chat'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'message': 'Translate this subtitle accurately and concisely into natural Arabic only (no extra commentary):\n$clean',
+              'history': [],
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body);
+        final out = (data is Map ? (data['reply'] ?? data['response'] ?? data['answer'] ?? '') : '').toString().trim();
+        if (out.isNotEmpty) return out;
+      }
+    } catch (_) {}
+    return clean;
+  }
+
   Widget _buildMyVideosPageBody() {
     final isDark = widget.isDark;
     final hasPlayer = _mkVideoController != null && _selectedMyVideoKey != null;
@@ -3260,54 +3372,42 @@ void _playSoftAlertChime() {
     if (hasPlayer && _myVideoFullscreen) {
       return Container(
         color: Colors.black,
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(12),
         child: Stack(
           children: [
             Positioned.fill(
               child: Column(
-                            children: [
-                              Expanded(
-                                child: Container(
-                                  color: Colors.black,
-                                  child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
-                                ),
-                              ),
-                              Container(
-                                width: double.infinity,
-                                color: Colors.black87,
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: (_showArabicSubtitle && _currentArabicSubtitle.isNotEmpty)
-                                          ? Directionality(
-                                              textDirection: TextDirection.rtl,
-                                              child: Text(
-                                                _currentArabicSubtitle,
-                                                style: const TextStyle(color: Colors.amberAccent, fontSize: 13.5, height: 1.4),
-                                                textAlign: TextAlign.right,
-                                              ),
-                                            )
-                                          : const SizedBox.shrink(),
-                                    ),
-                                    TextButton.icon(
-                                      onPressed: () => setState(() => _showArabicSubtitle = !_showArabicSubtitle),
-                                      icon: Icon(_showArabicSubtitle ? Icons.subtitles : Icons.subtitles_off, size: 16),
-                                      label: Text(_showArabicSubtitle ? 'AR On' : 'AR Off'),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
+                children: [
+                  Expanded(
+                    child: Container(
+                      color: Colors.black,
+                      child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
+                    ),
+                  ),
+                  if (_showArabicSubtitle && _currentArabicSubtitle.isNotEmpty)
+                    Container(
+                      width: double.infinity,
+                      color: Colors.black87,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      child: Directionality(
+                        textDirection: TextDirection.rtl,
+                        child: Text(
+                          _currentArabicSubtitle,
+                          style: const TextStyle(color: Colors.amberAccent, fontSize: 13.5, height: 1.4),
+                          textAlign: TextAlign.right,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
             Positioned(
-              top: 10,
-              right: 10,
-              child: FilledButton.icon(
+              top: 8,
+              right: 8,
+              child: IconButton.filledTonal(
+                tooltip: _t('تصغير الشاشة', 'Exit Fullscreen'),
                 onPressed: () => setState(() => _myVideoFullscreen = false),
-                icon: const Icon(Icons.fullscreen_exit, size: 18),
-                label: Text(_t('تصغير', 'Exit Fullscreen')),
+                icon: const Icon(Icons.fullscreen_exit),
               ),
             ),
           ],
@@ -3316,155 +3416,197 @@ void _playSoftAlertChime() {
     }
 
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
                 _t('فيديوهاتي', 'My Videos'),
-                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
               ),
+              const SizedBox(width: 12),
+              FilterChip(
+                label: Text(_t('ترجمة عربية', 'AR Subtitle')),
+                selected: _translateToArabic,
+                onSelected: (val) async {
+                  setState(() {
+                    _translateToArabic = val;
+                    _showArabicSubtitle = val;
+                  });
+                  if (val && _currentArabicSubtitle.isNotEmpty) {
+                    final tr = await _translateSubtitleText(_currentArabicSubtitle);
+                    if (mounted) setState(() => _currentArabicSubtitle = tr);
+                  }
+                },
+              ),
+              const Spacer(),
               FilledButton.icon(
-                onPressed: _isGeneratingVideo ? null : _openGenerateVideoDialog,
+                onPressed: _isGeneratingVideo ? null : () => _openGenerateVideoDialog(),
                 icon: const Icon(Icons.add_circle_outline, size: 18),
-                label: Text(_t('توليد فيديو جديد', 'New Generated Video')),
+                label: Text(_t('فيديو جديد', 'New Generated Video')),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          if (_myGeneratedVideos.isEmpty)
-            Expanded(
-              child: Center(
-                child: Text(
-                  _t(
-                    'لا توجد فيديوهات مولّدة بعد. اضغط على أيقونة الفيديو في شريط الشات لتوليد فيديو من السلايدات.',
-                    'No generated videos yet. Tap the video icon in the chat bar to generate one from course slides.',
-                  ),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: isDark ? Colors.white70 : Colors.black54),
-                ),
+          const SizedBox(height: 12),
+          if (_videoStatusMessage != null && _videoStatusMessage!.trim().isNotEmpty) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(10),
               ),
-            )
-          else
-            Expanded(
-              flex: hasPlayer ? 2 : 5,
-              child: GridView.builder(
-                itemCount: _myGeneratedVideos.length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 5,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                  childAspectRatio: 1.05,
-                ),
-                itemBuilder: (context, idx) {
-                  final item = _myGeneratedVideos[idx];
-                  final id = item['id'] ?? item['topic'] ?? '$idx';
-                  final topic = item['topic'] ?? 'Video';
-                  final dateStr = (item['created_at'] ?? '').split('T').first;
-                  final selected = _selectedMyVideoKey == id;
-                  return Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      color: selected
-                          ? (isDark ? const Color(0xFF1E2D26) : const Color(0xFFECFDF5))
-                          : (isDark ? const Color(0xFF1A1F29) : Colors.white),
-                      border: Border.all(
-                        color: selected
-                            ? const Color(0xFF16A34A)
-                            : (isDark ? Colors.white12 : Colors.black12),
-                        width: selected ? 1.8 : 1,
+              child: Text(_videoStatusMessage!, style: const TextStyle(fontSize: 12.5)),
+            ),
+            const SizedBox(height: 12),
+          ],
+          Expanded(
+            child: _myGeneratedVideos.isEmpty
+                ? Center(
+                    child: Text(
+                      _t(
+                        'لا توجد فيديوهات مولّدة بعد. اضغط على "فيديو جديد" لتوليد شرح من سلايدات المادة.',
+                        'No generated videos yet. Tap "New Generated Video" to generate one from course slides.',
                       ),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                  )
+                : Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: _myGeneratedVideos.map((vid) {
+                      final key = (vid['id'] ?? vid['topic'] ?? '').toString();
+                      final topic = (vid['topic'] ?? '').toString();
+                      final createdRaw = (vid['created_at'] ?? '').toString();
+                      final dateShort = createdRaw.length >= 10 ? createdRaw.substring(0, 10) : createdRaw;
+                      final selected = _selectedMyVideoKey == key;
+
+                      return Container(
+                        width: 230,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF15221E) : Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: selected
+                                ? const Color(0xFF39C68A)
+                                : (isDark ? Colors.white24 : Colors.black12),
+                            width: selected ? 1.6 : 1.0,
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               topic,
-                              maxLines: 2,
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              textDirection: _detectTextDirection(topic, fallbackArabic: widget.isArabic),
-                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                             ),
-                            if (dateStr.isNotEmpty) ...[
+                            if (dateShort.isNotEmpty) ...[
                               const SizedBox(height: 4),
                               Text(
-                                dateStr,
+                                dateShort,
                                 style: TextStyle(
-                                  fontSize: 11,
-                                  color: isDark ? Colors.white60 : Colors.black54,
+                                  fontSize: 12,
+                                  color: isDark ? Colors.white70 : Colors.black54,
                                 ),
                               ),
                             ],
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextButton.icon(
+                                    onPressed: () => _playGeneratedVideo(vid),
+                                    icon: const Icon(Icons.play_arrow, size: 18),
+                                    label: Text(_t('تشغيل', 'Play')),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: _t('حذف', 'Delete'),
+                                  onPressed: () => _deleteMyGeneratedVideo(key),
+                                  icon: Icon(Icons.delete_outline, size: 18, color: Colors.redAccent.shade200),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            TextButton.icon(
-                              onPressed: () {
-                                setState(() {
-                                  _selectedMyVideoKey = id;
-                                  _myVideoFullscreen = false;
-                                });
-                                _playGeneratedVideo(item);
-                              },
-                              icon: const Icon(Icons.play_arrow, size: 17),
-                              label: Text(_t('تشغيل', 'Play')),
-                            ),
-                            IconButton(
-                              tooltip: _t('حذف', 'Delete'),
-                              onPressed: () => _deleteMyGeneratedVideo(id),
-                              icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
-                            ),
-                          ],
+                      );
+                    }).toList(),
+                  ),
+          ),
+          if (hasPlayer) ...[
+            const SizedBox(height: 12),
+            Container(
+              height: 210,
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: Colors.black,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton.filledTonal(
+                          tooltip: _t('ترجمة عربية', 'AR Subtitle'),
+                          onPressed: () async {
+                            setState(() {
+                              _translateToArabic = !_translateToArabic;
+                              _showArabicSubtitle = _translateToArabic;
+                            });
+                            if (_translateToArabic && _currentArabicSubtitle.isNotEmpty) {
+                              final tr = await _translateSubtitleText(_currentArabicSubtitle);
+                              if (mounted) setState(() => _currentArabicSubtitle = tr);
+                            }
+                          },
+                          icon: Icon(
+                            Icons.subtitles,
+                            color: _translateToArabic ? const Color(0xFF39C68A) : null,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton.filledTonal(
+                          tooltip: _t('ملء الشاشة', 'Fullscreen'),
+                          onPressed: () => setState(() => _myVideoFullscreen = true),
+                          icon: const Icon(Icons.fullscreen),
                         ),
                       ],
                     ),
-                  );
-                  if (false) { const SizedBox.shrink(); }
-                },
-              ),
-            ),
-          if (hasPlayer) ...[
-            const SizedBox(height: 12),
-            Center(
-              child: SizedBox(
-                height: 220,
-                width: 390,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Colors.black,
-                            border: Border.all(color: Colors.white24),
-                          ),
-                          child: Video(controller: _mkVideoController!, fit: BoxFit.contain),
-                        ),
-                      ),
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: IconButton.filledTonal(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: _t('تكبير', 'Fullscreen'),
-                          icon: const Icon(Icons.fullscreen, size: 18),
-                          onPressed: () => setState(() => _myVideoFullscreen = true),
-                        ),
-                      ),
-                    ],
                   ),
-                ),
+                  if (_showArabicSubtitle && _currentArabicSubtitle.isNotEmpty)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: Text(
+                            _currentArabicSubtitle,
+                            style: const TextStyle(color: Colors.amberAccent, fontSize: 12.5),
+                            textAlign: TextAlign.right,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
@@ -3472,6 +3614,7 @@ void _playSoftAlertChime() {
       ),
     );
   }
+
   Widget _buildVideosPageBody() {
     final isDark = widget.isDark;
     final videos = _allCourseVideos;
@@ -4107,6 +4250,7 @@ Card(
                       _showVideosView = false;
                       _showQuizView = false;
                     });
+                    _loadMyGeneratedVideos();
                   },
                   icon: const Icon(Icons.video_library_outlined, size: 17),
                   label: Text(
