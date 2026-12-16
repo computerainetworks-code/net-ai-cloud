@@ -158,7 +158,7 @@ def _evaluate_topic_with_ai(topic: str, is_ar: bool) -> None:
         )
 
     # فحص ذكي عبر Gemini لتحديد: هل هو سؤال/موضوع حقيقي ومفهوم وضمن مادة شبكات الحاسوب؟
-    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    api_key = _get_gemini_api_key()
     model_name = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash").strip()
     if api_key and genai is not None:
         try:
@@ -204,26 +204,17 @@ def _normalize_key(topic: str, lang: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def _target_slide_count(topic: str) -> int:
-    t = (topic or "").lower()
-    heavy_markers = [
-        "vs", "versus", "compare", "comparison", "difference", "between",
-        "مقارنة", "الفرق", "خطوات", "كيف", "subnet", "routing", "tcp", "udp",
-        "dns", "dhcp", "osi", "arp", "nat", "ttl", "handshake", "congestion"
-    ]
-    score = sum(1 for m in heavy_markers if m in t) + (1 if len(t.split()) >= 4 else 0)
-    if score >= 3:
-        return 6
-    if score >= 2:
-        return 5
-    return 4
-
-
 def _sanitize_text(text: str) -> str:
     s = text or ""
     s = s.replace("—", " - ").replace("–", " - ").replace("•", "- ").replace("★", "").replace("✨", "")
     s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", s)
-    s = re.sub(r"[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFA-Za-z0-9\s.,:;!?()/\-+='\"%|]", " ", s)
+    s = re.sub(r"[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFA-Za-z0-9\s.,:;!?()/\-+='\"%\|]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _strip_section_words(text: str) -> str:
+    s = _sanitize_text(text)
+    s = re.sub(r"(?i)\b(segment|part|slide|chapter|section)\s*(one|two|three|four|five|\d+)\b[:\-,–—]*", "", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -231,7 +222,6 @@ def _load_ar_font(size: int, bold: bool = False):
     candidates = [
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf" if bold else "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
     ]
     for p in candidates:
         if os.path.exists(p):
@@ -246,7 +236,6 @@ def _load_en_font(size: int, bold: bool = False):
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
     ]
     for p in candidates:
         if os.path.exists(p):
@@ -326,199 +315,316 @@ def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, size: int, max_w: int, bol
     return lines
 
 
+def _target_slide_count(topic: str) -> int:
+    t = (topic or "").lower()
+    multi_markers = [
+        "vs", "versus", "compare", "comparison", "difference", "between",
+        "مقارنة", "الفرق", "بين", "خطوات", "مسألة", "calculate"
+    ]
+    has_tcp = "tcp" in t
+    has_udp = "udp" in t
+    multi_hits = sum(1 for m in multi_markers if f" {m} " in f" {t} " or m in t)
+    if (has_tcp and has_udp) or multi_hits >= 2:
+        return 4
+    if multi_hits == 1 or len(t.split()) >= 7:
+        return 3
+    return 2
+
+
+def _get_gemini_api_key() -> str:
+    env_path = Path(__file__).resolve().parent / ".env"
+    if env_path.exists():
+        try:
+            for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k_clean = k.strip()
+                v_clean = v.strip().strip('"').strip("'")
+                if k_clean and v_clean and k_clean not in os.environ:
+                    os.environ[k_clean] = v_clean
+        except Exception:
+            pass
+
+    for k, v in os.environ.items():
+        kl = (k or "").strip().lower()
+        val = (v or "").strip()
+        if val and (kl.startswith("google_api_key") or kl.startswith("gemini_api_key")):
+            return val
+    return ""
+
+
 def _topic_specific_slides(topic: str, is_ar: bool, target_n: int) -> List[dict[str, Any]]:
     clean_t = _strip_section_words(topic) or "Computer Networks Concept"
     low = clean_t.lower()
     if "udp" in low:
         base_slides = [
             {
-                "heading": f"{clean_t}: Why Speed Over Reliability?",
+                "segment_label": "Core Concept",
+                "heading": f"{clean_t}: Why Low Overhead Matters",
                 "bullets": [
-                    "Connectionless transport without handshake delay",
-                    "No retransmission overhead when packets drop",
-                    "Ideal for real-time voice, live video, and DNS"
+                    "Step 1: Identify need for low latency without connection setup",
+                    "Step 2: Skip retransmission waits when real-time packets drop",
+                    "Step 3: Match UDP to VoIP, live video, and DNS queries"
                 ],
                 "narration": (
-                    "Imagine you are in a live voice call or a fast online game. If one packet arrives a fraction late "
-                    "or gets dropped, waiting to retransmit it only makes the delay worse. That core trade-off is why "
-                    "UDP exists: it sends datagrams directly without setting up a connection or guaranteeing delivery, "
-                    "trading strict reliability for low latency and minimal overhead."
+                    "In real-time voice calls, live streaming, and DNS lookups, waiting for retransmissions adds delay. "
+                    "UDP sends datagrams directly without a connection handshake, trading guaranteed delivery for speed and low overhead."
                 ),
             },
             {
-                "heading": "How UDP Works & When to Choose It",
+                "segment_label": "Protocol & Trade-Offs",
+                "heading": f"{clean_t}: Header & Application Role",
                 "bullets": [
-                    "Lightweight header: source/dest port, length, checksum",
-                    "Application handles ordering or loss if needed",
-                    "Great fit for DNS queries, streaming, and VoIP"
+                    "Step 1: Use minimal header (ports, length, checksum)",
+                    "Step 2: Hand ordering or loss handling to the application",
+                    "Step 3: Compare against TCP when reliability is mandatory"
                 ],
                 "narration": (
-                    "Instead of tracking every byte and acknowledgement like TCP, UDP keeps its header tiny and hands "
-                    "each message straight to the target port. If a packet is lost, UDP does not stall the stream; "
-                    "the application itself decides whether to ignore the gap, interpolate, or retry at its own pace."
+                    "UDP uses a compact header with source and destination ports, length, and checksum. "
+                    "Because reliability is not enforced at the transport layer, the application decides how to handle missing or out-of-order datagrams."
                 ),
             },
         ]
     else:
         base_slides = [
             {
-                "heading": f"{clean_t}: Core Idea & Purpose",
+                "segment_label": "Problem & Core Idea",
+                "heading": f"{clean_t}: Core Mechanism & Goal",
                 "bullets": [
-                    "Solves a real packet-delivery or network design problem",
-                    "Focuses on how nodes exchange and interpret traffic",
-                    "Balances simplicity, speed, and reliability"
+                    "Step 1: Define the network problem and given parameters",
+                    "Step 2: Identify the governing protocol or formula",
+                    "Step 3: Connect mechanism behavior to end-to-end performance"
                 ],
                 "narration": (
-                    f"To really grasp {clean_t}, look at the problem it solves in everyday network traffic. "
-                    f"Rather than memorizing definitions, focus on what happens to the data on the wire, "
-                    f"why this mechanism is designed that way, and what trade-offs appear under real load."
+                    f"Let us break down {clean_t} step by step from core networking principles. "
+                    f"First, identify what each parameter or layer mechanism does, and then trace how it affects packet flow and performance."
                 ),
             },
             {
-                "heading": f"{clean_t}: Practical Behavior & Trade-Offs",
+                "segment_label": "Step-by-Step Solution",
+                "heading": f"{clean_t}: Step-by-Step Reasoning",
                 "bullets": [
-                    "Step-by-step behavior from sender to receiver",
-                    "Key bottlenecks, edge cases, and failure modes",
-                    "When this approach shines and when alternatives fit better"
+                    "Step 1: Convert units consistently (bits vs bytes, ms vs sec)",
+                    "Step 2: Apply the core rule cleanly without skipping steps",
+                    "Step 3: Verify the final result against bottlenecks and trade-offs"
                 ],
                 "narration": (
-                    f"In practice, {clean_t} shapes how packets move across layers and devices. "
-                    f"Understanding when it speeds things up versus when extra checks are needed helps you "
-                    f"diagnose network behavior accurately and pick the right mechanism for the job."
+                    f"Next, apply {clean_t} systematically: check unit conversions first, evaluate each stage in order, "
+                    f"and verify that the final answer makes physical and protocol sense."
                 ),
             },
         ]
 
     enriched: List[dict[str, Any]] = []
-    for idx, s in enumerate(base_slides[: max(2, min(target_n, len(base_slides)))], start=1):
+    for s in base_slides[: max(2, min(target_n, len(base_slides)))]:
         nar_en = _strip_section_words(s["narration"])
-        ar_tr = _translate_to_arabic_strong(nar_en, clean_t)
         enriched.append({
+            "segment_label": s["segment_label"],
             "heading": s["heading"],
             "bullets": s["bullets"],
             "narration": nar_en,
-            "translation_ar": ar_tr,
         })
     return enriched
 
 
 def _build_slides(topic: str, lang: str, context: str) -> List[dict[str, Any]]:
-    is_ar = _has_arabic(topic) or _has_arabic(context) or (lang or "").lower().startswith("ar")
     target_n = _target_slide_count(topic)
-    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
-    model_name = (os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    api_key = _get_gemini_api_key()
 
     if api_key and genai is not None:
-        lang_rule = (
-            "اكتب الشرح باللغة العربية بأسلوب طبيعي وبسيط ومفهوم لشخص يريد استيعاب الفكرة بوضوح، بعيداً عن الفصحى الثقيلة أو الجفاف الأكاديمي. "
-            "ممنوع نهائياً ذكر كلمات مثل: المقطع الأول، المقطع الثاني، المقطع الثالث، الشريحة، السلايد، أو الإشارة إلى بنية العرض. "
-            "ابدأ مباشرة بشرح الفكرة ومثال عملي مبسط، مع الإبقاء على المصطلحات التقنية بالإنجليزية وشرح معناها ببساطة."
-            if is_ar
-            else "Write the explanation naturally, clearly, and conversationally for someone learning the concept from scratch. "
-            "Never mention 'part 1', 'part 2', 'section', 'slide', or presentation structure. "
-            "Explain the idea directly with clear, intuitive examples and accurate networking terms."
-        )
         prompt = (
             f"{SCRIPT_SYSTEM_PROMPT}\n"
-            f"اللغة المطلوبة: {lang_rule}\n"
-            f"الموضوع المطلوب: {topic}\n"
-            f"عدد المقاطع المطلوبة: {target_n} مقاطع تبدأ بمقدمة واضحة، ثم شرح وآلية وأمثلة، وتنتهي بخاتمة ممتازة.\n"
-            "أعد مخرجات JSON صريحة فقط (بدون ```json) بالشكل التالي:\n"
-            '{"title": "...", "lang": "' + ("ar" if is_ar else "en") + '", "slides": ['
-            '{"segment_label": "المقطع 1 - مقدمة", "heading": "...", "bullets": ["...", "...", "..."], "narration": "..."}'
-            "]}\n"
-            f"المادة المرجعية إن وجدت:\n{(context or '')[:2500]}"
+            "Always write spoken narration in clear, natural English for NES 312 Computer Networks. "
+            "Never mention 'part 1', 'part 2', 'section', 'slide', or presentation structure. "
+            "Stay strictly within NES 312 Computer Networks concepts; never bring in outside topics. Explain clearly and thoroughly at an intermediate student level (neither overly trivial nor overly dense). Write a substantial, well-paced English narration per slide (around 45-65 words per slide) so single-topic explanations run about 1.5 to 2 minutes and multi-concept or comparison topics run longer naturally. Stay strictly within NES 312 Computer Networks concepts; never bring in outside topics. Explain clearly and thoroughly at an intermediate student level (neither overly trivial nor overly dense). Write a substantial, well-paced English narration per slide (around 45-65 words per slide) so single-topic explanations run about 1.5 to 2 minutes and multi-concept or comparison topics run longer naturally. If the topic is a problem, calculation, or protocol flow, include clear numbered solution/reasoning steps in bullets.\n"
+            f"Topic: {topic}\n"
+            f"Target slides: {target_n}\n"
+            "Return ONLY valid JSON (no markdown fences) in this exact schema:\n"
+            '{"title": "...", "lang": "en", "slides": ['
+            '{"segment_label": "...", "heading": "...", "bullets": ["Step 1: ...", "Step 2: ...", "Step 3: ..."], "narration": "..."}'
+            ']}\n'
+            f"Reference context if any:\n{(context or '')[:2200]}"
         )
-        try:
-            client = genai.Client(api_key=api_key)
-            cfg = genai_types.GenerateContentConfig(temperature=0.3) if genai_types else None
-            resp = client.models.generate_content(model=model_name, contents=prompt, config=cfg)
-            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip()).strip()
-            parsed = json.loads(raw)
-            raw_slides = parsed.get("slides") if isinstance(parsed, dict) else parsed
-            if isinstance(raw_slides, list) and len(raw_slides) >= 2:
-                out: List[dict[str, Any]] = []
-                for i, item in enumerate(raw_slides[:target_n], start=1):
-                    if not isinstance(item, dict):
-                        continue
-                    seg_lbl = _sanitize_text(str(item.get("segment_label") or (f"المقطع {i}" if is_ar else f"Segment {i}")))
-                    heading = _sanitize_text(str(item.get("heading") or item.get("title") or topic))
-                    bullets = [_sanitize_text(str(b)) for b in (item.get("bullets") or []) if _sanitize_text(str(b))][:4]
-                    narration = _sanitize_text(str(item.get("narration") or " ".join(bullets) or heading))
-                    if heading and narration:
-                        out.append({
-                            "segment_label": seg_lbl,
-                            "heading": heading,
-                            "bullets": bullets,
-                            "narration": narration,
-                        })
-                if len(out) >= 2:
-                    return out
-        except Exception:
-            pass
+        for m_try in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite", os.environ.get("GEMINI_MODEL") or "gemini-flash-lite-latest"):
+            try:
+                client = genai.Client(api_key=api_key)
+                cfg = genai_types.GenerateContentConfig(temperature=0.35) if genai_types else None
+                resp = client.models.generate_content(model=m_try, contents=prompt, config=cfg)
+                raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip()).strip()
+                parsed = json.loads(raw)
+                raw_slides = parsed.get("slides") if isinstance(parsed, dict) else parsed
+                if isinstance(raw_slides, list) and len(raw_slides) >= 2:
+                    out: List[dict[str, Any]] = []
+                    for i, item in enumerate(raw_slides[:target_n], start=1):
+                        if not isinstance(item, dict):
+                            continue
+                        seg_lbl = _sanitize_text(str(item.get("segment_label") or f"Step {i}"))
+                        heading = _sanitize_text(str(item.get("heading") or item.get("title") or topic))
+                        bullets = [_sanitize_text(str(b)) for b in (item.get("bullets") or []) if _sanitize_text(str(b))][:4]
+                        narration = _sanitize_text(str(item.get("narration") or " ".join(bullets) or heading))
+                        if heading and narration:
+                            out.append({
+                                "segment_label": seg_lbl,
+                                "heading": heading,
+                                "bullets": bullets or ["Step 1: Identify key parameters", "Step 2: Apply core NES 312 rule"],
+                                "narration": narration,
+                            })
+                    if len(out) >= 2:
+                        return out
+            except Exception:
+                continue
 
-    return _topic_specific_slides(topic, is_ar, target_n)
+    return _topic_specific_slides(topic, False, target_n)
 
 
 def _render_slide_png(out_png: Path, topic: str, slide: dict[str, Any], idx: int, total: int) -> None:
-    w, h = 1024, 576
-    img = Image.new("RGB", (w, h), (15, 23, 42))
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), (17, 24, 39))
     draw = ImageDraw.Draw(img)
 
-    draw.rectangle([0, 0, w, 6], fill=(16, 185, 129))
-    draw.rounded_rectangle([24, 16, w - 24, h - 16], radius=14, fill=(24, 35, 56), outline=(51, 65, 85), width=2)
+    draw.rectangle([0, 0, w, 8], fill=(16, 185, 129))
+    draw.rounded_rectangle([32, 24, w - 32, h - 24], radius=18, fill=(30, 41, 59), outline=(71, 85, 105), width=2)
 
-    seg_lbl = _sanitize_text(str(slide.get("segment_label") or f"المقطع {idx}"))
-    _draw_line(draw, (48, 30), f"net.AI  |  {seg_lbl}  |  {_sanitize_text(topic)[:42]}", 15, (52, 211, 153), bold=True)
-    draw.rounded_rectangle([w - 155, 24, w - 48, 52], radius=7, fill=(30, 41, 59), outline=(100, 116, 139), width=1)
-    _draw_line(draw, (w - 140, 30), f"{idx} / {total}", 14, (241, 245, 249), bold=True)
+    seg_lbl = _sanitize_text(str(slide.get("segment_label") or f"Step {idx}"))
+    _draw_line(draw, (60, 42), f"net.AI  |  {seg_lbl}  |  {_sanitize_text(topic)[:55]}", 17, (52, 211, 153), bold=True)
 
-    y = 68
-    for line in _wrap_lines(draw, slide.get("heading") or slide.get("title") or topic, 24, w - 110, bold=True)[:2]:
-        _draw_line(draw, (48, y), line, 24, (248, 250, 252), bold=True)
-        y += 32
+    draw.rounded_rectangle([w - 175, 36, w - 56, 70], radius=8, fill=(15, 23, 42), outline=(16, 185, 129), width=2)
+    _draw_line(draw, (w - 156, 43), f"Slide {idx} / {total}", 16, (248, 250, 252), bold=True)
 
-    y += 8
-    draw.line([(48, y), (w - 48, y)], fill=(51, 65, 85), width=1)
-    y += 16
+    y = 88
+    for line in _wrap_lines(draw, slide.get("heading") or topic, 28, w - 130, bold=True)[:2]:
+        _draw_line(draw, (60, y), line, 28, (248, 250, 252), bold=True)
+        y += 38
 
+    y += 10
+    draw.line([(60, y), (w - 60, y)], fill=(71, 85, 105), width=2)
+    y += 22
+
+    draw.rounded_rectangle([60, y, w - 60, h - 148], radius=12, fill=(15, 23, 42), outline=(51, 65, 85), width=1)
+    by = y + 18
     for b in (slide.get("bullets") or [])[:4]:
         clean_b = _sanitize_text(b)
-        if "|" in clean_b:
-            cols = [c.strip() for c in clean_b.split("|") if c.strip()][:3]
-            draw.rounded_rectangle([48, y, w - 48, y + 34], radius=6, fill=(30, 41, 59), outline=(71, 85, 105), width=1)
-            col_x = 60
-            step_w = (w - 120) // max(1, len(cols))
-            for col in cols:
-                _draw_line(draw, (col_x, y + 7), col[:34], 15, (226, 232, 240), bold=True)
-                col_x += step_w
-            y += 40
-        else:
-            for line in _wrap_lines(draw, f"- {clean_b}", 18, w - 120, bold=False)[:2]:
-                if y > h - 135:
-                    break
-                _draw_line(draw, (56, y), line, 18, (226, 232, 240), bold=False)
-                y += 26
-            y += 6
+        for line in _wrap_lines(draw, f"- {clean_b}", 21, w - 160, bold=False)[:2]:
+            if by > h - 175:
+                break
+            _draw_line(draw, (82, by), line, 21, (226, 232, 240), bold=False)
+            by += 32
+        by += 8
 
-    draw.rounded_rectangle([48, h - 116, w - 48, h - 30], radius=10, fill=(15, 23, 42), outline=(52, 211, 153), width=1)
-    cap_y = h - 104
-    for line in _wrap_lines(draw, slide.get("narration") or "", 14, w - 120, bold=False)[:3]:
-        _draw_line(draw, (62, cap_y), line, 14, (203, 213, 225), bold=False)
-        cap_y += 22
+    draw.rounded_rectangle([60, h - 130, w - 60, h - 42], radius=12, fill=(22, 101, 52), outline=(52, 211, 153), width=1)
+    cap_y = h - 116
+    for line in _wrap_lines(draw, slide.get("narration") or "", 16, w - 150, bold=False)[:3]:
+        _draw_line(draw, (80, cap_y), line, 16, (240, 253, 244), bold=False)
+        cap_y += 24
 
     img.save(out_png, format="PNG", optimize=True)
 
 
+async def _probe_audio_duration_sec(mp3_path: Path, fallback_text: str) -> float:
+    try:
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(mp3_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        val = float((proc.stdout or "").strip())
+        if val > 0.5:
+            return val
+    except Exception:
+        pass
+    words = max(4, len((fallback_text or "").split()))
+    return max(4.0, words * 0.45)
+
+
+async def _translate_chunks_to_arabic(chunks_en: List[str], topic: str) -> List[str]:
+    clean_chunks = [_sanitize_text(c) for c in chunks_en if _sanitize_text(c)]
+    if not clean_chunks:
+        return []
+    api_key = _get_gemini_api_key()
+    if api_key and genai is not None:
+        prompt = (
+            "Translate each English subtitle line below into clear, natural, accurate Arabic for a Computer Networks (NES 312) student. "
+            "Keep technical acronyms like TCP, UDP, IP, RTT, ACK, MSS, cwnd, DNS, HTTP clear. "
+            "Return ONLY a JSON array of Arabic strings with the exact same length and order.\n"
+            f"Topic context: {topic}\n"
+            f"Lines: {json.dumps(clean_chunks, ensure_ascii=False)}"
+        )
+        for m_try in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite"):
+            try:
+                client = genai.Client(api_key=api_key)
+                cfg = genai_types.GenerateContentConfig(temperature=0.2) if genai_types else None
+                resp = await asyncio.to_thread(client.models.generate_content, model=m_try, contents=prompt, config=cfg)
+                raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip()).strip()
+                arr = json.loads(raw)
+                if isinstance(arr, list) and len(arr) == len(clean_chunks):
+                    out_ar = [_sanitize_text(str(x)) for x in arr]
+                    if all(out_ar):
+                        return out_ar
+            except Exception:
+                continue
+    return [f"ترجمة: {c}" for c in clean_chunks]
+
+
+async def _build_synced_ar_subtitles(slides_with_durations: List[tuple[dict[str, Any], float]], topic: str) -> List[dict[str, Any]]:
+    per_slide_sents: List[tuple[int, float, float, List[str]]] = []
+    all_sents: List[str] = []
+    cursor_sec = 0.0
+    for slide_idx, (slide, dur) in enumerate(slides_with_durations, start=1):
+        nar = _sanitize_text(str(slide.get("narration") or ""))
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", nar) if s.strip()]
+        if not sents:
+            sents = [nar or topic]
+        per_slide_sents.append((slide_idx, cursor_sec, dur, sents))
+        all_sents.extend(sents)
+        cursor_sec += dur
+
+    all_ar = await _translate_chunks_to_arabic(all_sents, topic)
+    ar_ptr = 0
+    entries: List[dict[str, Any]] = []
+    for slide_idx, start_base, dur, sents in per_slide_sents:
+        total_words = sum(max(1, len(s.split())) for s in sents)
+        local_cursor = start_base
+        for sent in sents:
+            w_cnt = max(1, len(sent.split()))
+            seg_dur = max(1.2, dur * (w_cnt / max(1, total_words)))
+            start_s = round(local_cursor, 2)
+            end_s = round(min(start_base + dur, local_cursor + seg_dur), 2)
+            if end_s <= start_s:
+                end_s = round(start_s + 1.2, 2)
+            ar_txt = all_ar[ar_ptr] if ar_ptr < len(all_ar) else sent
+            ar_ptr += 1
+            entries.append({
+                "index": len(entries) + 1,
+                "slide": slide_idx,
+                "start_sec": start_s,
+                "end_sec": end_s,
+                "text_en": sent,
+                "text_ar": ar_txt,
+            })
+            local_cursor = end_s
+    return entries
+
+
 async def _synth_slide_audio(narration: str, out_mp3: Path, is_ar: bool, tmp_dir: Path) -> None:
-    ar_voice = os.environ.get("EDGE_TTS_AR_VOICE") or "ar-EG-SalmaNeural"
     en_voice = os.environ.get("EDGE_TTS_EN_VOICE") or "en-US-AndrewNeural"
     clean = _sanitize_text(narration)
     if not clean:
-        clean = "شرح مبسّط للموضوع." if is_ar else "Clear overview of the topic."
+        clean = "Clear step-by-step explanation of the networking concept."
 
-    chosen_voice = en_voice
-    rate = "-4%" if is_ar else "-10%"
+    rate = "-8%"
     for voice_try in [en_voice, "en-US-JennyNeural", "en-GB-RyanNeural"]:
         try:
             comm = edge_tts.Communicate(text=clean, voice=voice_try, rate=rate)
@@ -608,9 +714,10 @@ async def _encode_slide_clip(png_path: Path, mp3_path: Path, out_ts: Path) -> No
             stderr=subprocess.DEVNULL,
         )
 
-async def _generate_video_to_cache(topic: str, lang: str, context: str, out_mp4: Path) -> None:
+
+async def _generate_video_to_cache(topic: str, lang: str, context: str, out_mp4: Path) -> List[dict[str, Any]]:
     slides = await asyncio.to_thread(_build_slides, topic, lang, context)
-    is_ar = _has_arabic(topic) or _has_arabic(context) or (lang or "").lower().startswith("ar")
+    slides_with_dur: List[tuple[dict[str, Any], float]] = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         ts_parts: List[Path] = []
@@ -620,7 +727,9 @@ async def _generate_video_to_cache(topic: str, lang: str, context: str, out_mp4:
             mp3_p = tmp_dir / f"slide_{idx:02d}.mp3"
             ts_p = tmp_dir / f"slide_{idx:02d}.ts"
             await asyncio.to_thread(_render_slide_png, png_p, topic, slide, idx, total)
-            await _synth_slide_audio(slide.get("narration") or "", mp3_p, is_ar, tmp_dir)
+            await _synth_slide_audio(slide.get("narration") or "", mp3_p, False, tmp_dir)
+            dur_s = await _probe_audio_duration_sec(mp3_p, slide.get("narration") or "")
+            slides_with_dur.append((slide, dur_s))
             await _encode_slide_clip(png_p, mp3_p, ts_p)
             ts_parts.append(ts_p)
             png_p.unlink(missing_ok=True)
@@ -636,6 +745,16 @@ async def _generate_video_to_cache(topic: str, lang: str, context: str, out_mp4:
                 stderr=subprocess.DEVNULL,
             )
 
+        subs_ar = await _build_synced_ar_subtitles(slides_with_dur, topic)
+        try:
+            out_mp4.with_suffix(".subs_ar.json").write_text(
+                json.dumps(subs_ar, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        return subs_ar
+
 
 async def _single_worker_loop() -> None:
     while True:
@@ -647,12 +766,19 @@ async def _single_worker_loop() -> None:
         job["status"] = "processing"
         job["updated_at"] = time.time()
         cache_path: Path = job["cache_path"]
+        subs_file = cache_path.with_suffix(".subs_ar.json")
         try:
             if not cache_path.exists():
-                await _generate_video_to_cache(job["topic"], job["lang"], job["context"], cache_path)
+                subs_ar = await _generate_video_to_cache(job["topic"], job["lang"], job["context"], cache_path)
+            else:
+                if subs_file.exists():
+                    subs_ar = json.loads(subs_file.read_text(encoding="utf-8"))
+                else:
+                    slides_tmp = await asyncio.to_thread(_build_slides, job["topic"], job["lang"], job["context"])
+                    subs_ar = await _build_synced_ar_subtitles([(s, 10.0) for s in slides_tmp], job["topic"])
             job["status"] = "completed"
             job["download_url"] = f"/video/file/{job['cache_key']}"
-            job["subtitles_ar"] = []
+            job["subtitles_ar"] = subs_ar
         except Exception as exc:
             job["status"] = "failed"
             job["error"] = str(exc)[:300]
@@ -902,15 +1028,24 @@ def _call_gemini_chat(
     system_instruction: str,
     image_parts: list[dict[str, str]] | None = None,
 ) -> str:
+    import urllib.request
+    import urllib.error
+    import json as _json
+
     keys = _ordered_chat_gemini_keys()
     if not keys:
         raise RuntimeError("No Gemini/Google API keys found for chat.")
 
-    models = [
-        (os.environ.get("GEMINI_CHAT_MODEL") or os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip(),
-        "gemini-2.0-flash",
-    ]
-    models = [m for i, m in enumerate(models) if m and m not in models[:i]]
+    primary_model = (
+        os.environ.get("GEMINI_CHAT_MODEL")
+        or os.environ.get("GEMINI_MODEL")
+        or "gemini-flash-lite-latest"
+    ).strip()
+
+    models: list[str] = []
+    for m in (primary_model, "gemini-3.5-flash-lite"):
+        if m and m not in models:
+            models.append(m)
 
     contents: list[dict[str, Any]] = []
     for m in messages:
@@ -937,18 +1072,15 @@ def _call_gemini_chat(
     if not contents:
         contents = [{"role": "user", "parts": [{"text": "Answer strictly within Computer Networks (NES 312)."}]}]
 
-    import urllib.request
-    import urllib.error
-    import json as _json
-
     last_err: Exception | None = None
+
     for api_key in keys:
         for model_name in models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
             payload = {
                 "system_instruction": {"parts": [{"text": system_instruction}]},
                 "contents": contents,
-                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200},
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 900},
             }
             req_obj = urllib.request.Request(
                 url,
@@ -957,7 +1089,7 @@ def _call_gemini_chat(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req_obj, timeout=12) as resp:
+                with urllib.request.urlopen(req_obj, timeout=7) as resp:
                     body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                     cands = body.get("candidates") or []
                     if cands:
@@ -969,18 +1101,16 @@ def _call_gemini_chat(
             except urllib.error.HTTPError as he:
                 err_txt = ""
                 try:
-                    err_txt = he.read().decode("utf-8", errors="ignore")[:200]
+                    err_txt = he.read().decode("utf-8", errors="ignore")[:160]
                 except Exception:
                     pass
                 last_err = RuntimeError(f"Gemini HTTP {he.code} ({model_name}): {err_txt}")
-                if he.code == 404:
-                    continue
-                break
+                continue
             except Exception as exc:
                 last_err = exc
-                break
+                continue
 
-    raise (last_err or RuntimeError("All chat Gemini keys failed."))
+    raise (last_err or RuntimeError("All chat Gemini keys/models failed."))
 
 
 def _call_groq_chat(
@@ -1056,6 +1186,49 @@ def _call_groq_chat(
     raise (last_err or RuntimeError("All Groq keys failed."))
 
 
+def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
+    parts: list[str] = []
+    if explicit_ctx and explicit_ctx.strip():
+        parts.append(explicit_ctx.strip()[:2500])
+
+    api_key = os.environ.get("PINECONE_API_KEY", "").strip()
+    index_name = os.environ.get("PINECONE_INDEX_NAME", "").strip()
+    if api_key and index_name and query.strip():
+        try:
+            from pinecone import Pinecone  # type: ignore
+            pc = Pinecone(api_key=api_key)
+            idx = pc.Index(index_name)
+            # Query via inference embedding if supported by index/client
+            try:
+                emb = pc.inference.embed(
+                    model="llama-text-embed-v2",
+                    inputs=[query[:800]],
+                    parameters={"input_type": "query"},
+                )
+                vec = emb[0]["values"] if emb and len(emb) > 0 else None
+                if vec:
+                    res = idx.query(vector=vec, top_k=3, include_metadata=True)
+                    matches = getattr(res, "matches", None) or (res.get("matches") if isinstance(res, dict) else []) or []
+                    for m in matches:
+                        meta = getattr(m, "metadata", None) or (m.get("metadata") if isinstance(m, dict) else {}) or {}
+                        txt = str(meta.get("text") or meta.get("chunk") or meta.get("content") or "").strip()
+                        if txt:
+                            parts.append(txt[:900])
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    combined = "\n---\n".join(p for p in parts if p)
+    return combined[:3500]
+
+
+def _extract_mermaid_block(text: str) -> str:
+    m = re.search(r"```mermaid\s*(.*?)```", text or "", flags=re.DOTALL | re.IGNORECASE)
+    return m.group(1).strip() if m else ""
+
+
+
 @app.post("/ask")
 async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     extra_data = req.model_dump() if hasattr(req, "model_dump") else {}
@@ -1090,7 +1263,7 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
         "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
         "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
         "- When an image is provided, inspect all text, IPs, masks, arrows, and labels carefully before answering.\n"
-        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram genuinely clarifies the NES 312 explanation."
+        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram genuinely clarifies the NES 312 explanation.\n""- When generating a diagram: (1) Use ONLY the exact numbers from the question or NES 312 slide context—do not invent extra numbers or unasked initial values. (2) NEVER use rect, rgb(...), autonumber, alt, loop, or actor; use only participant Client and participant Server with simple arrows (->>, -->>, -x) and blank lines between steps so Flutter renders a spacious, uncluttered diagram. (3) Keep labels short and clear, and follow the diagram with a simple, well-structured Arabic explanation of what happens step-by-step and what happens if a packet/ACK is lost."
     )
 
     msgs: list[dict[str, Any]] = []
@@ -1107,7 +1280,9 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
 
     mode_note = "User requested direct answer." if direct_solve else "Use Socratic guidance unless direct answer requested."
     diag_note = "User explicitly requested a diagram." if explicit_diagram else "Include a ```mermaid ... ``` block ONLY if genuinely helpful for NES 312."
-    msgs.append({"role": "user", "content": f"{user_q}\n\n[{mode_note} {diag_note}]"})
+    slide_ctx = _retrieve_nes312_context(user_q, str(extra_data.get("context") or extra_data.get("slide_context") or ""))
+    ctx_block = f"\n\n[NES 312 Slide / Problem Context]:\n{slide_ctx}" if slide_ctx else ""
+    msgs.append({"role": "user", "content": f"{user_q}{ctx_block}\n\n[{mode_note} {diag_note}]"})
 
     errors: list[str] = []
 
@@ -1115,7 +1290,8 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
         reply_text = await asyncio.to_thread(_call_gemini_chat, msgs, sys_prompt, img_parts)
         if reply_text and str(reply_text).strip():
             clean_reply = str(reply_text).strip()
-            return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "provider": "gemini"}
+            m_code = _extract_mermaid_block(clean_reply)
+            return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "mermaid": m_code, "has_diagram": bool(m_code), "provider": "gemini"}
     except Exception as gem_exc:
         err_s = f"gemini: {gem_exc}"
         errors.append(err_s)
@@ -1294,12 +1470,13 @@ def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
 @app.post("/generate_quiz")
 async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
     import json as _json
+    import random as _rnd
     import urllib.request as _ur
 
     data = payload if isinstance(payload, dict) else {}
     raw_count = data.get("count", data.get("num_questions", data.get("limit", 10)))
     try:
-        count = max(1, min(30, int(raw_count or 10)))
+        count = max(1, min(40, int(raw_count or 10)))
     except Exception:
         count = 10
 
@@ -1331,55 +1508,84 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
 
     try:
         from quiz_bank_adaptor import select_bank_sample, _light_fallback_adjust  # type: ignore
-        seed_items = select_bank_sample(count=max(count, 6), chapters=chapters_list)
-        if q_type_raw in ("mcq", "solve") and seed_items:
-            filt = [q for q in seed_items if str(q.get("type") or "").strip().lower() == q_type_raw]
-            if filt:
-                seed_items = filt
 
-        diff_guide = {
-            "easy": "Make questions clear, direct, and foundational for beginners with straightforward calculations/concepts.",
-            "medium": "Keep a balanced undergraduate NES 312 difficulty similar to standard course quizzes and homework.",
-            "hard": "Make questions significantly deeper, trickier, and more analytical/multi-step while staying strictly in NES 312.",
-        }[diff_raw]
+        pool = select_bank_sample(count=max(count * 3, 24), chapters=chapters_list)
+        if chapters_list:
+            strict_ch = [q for q in pool if int(q.get("chapter") or 0) in chapters_list]
+            if strict_ch:
+                pool = strict_ch
+        if q_type_raw in ("mcq", "solve") and pool:
+            strict_type = [q for q in pool if str(q.get("type") or "").strip().lower() == q_type_raw]
+            if strict_type:
+                pool = strict_type
 
-        compact_seeds = [
+        weird_markers = (
+            "token ring", "frame relay", "x.25", "atm ", "sonet", "sdh",
+            "figure ", "shown in the figure", "from the diagram", "in the picture",
+            "spoofing", "poisoning", "obscure", "trivially"
+        )
+        core_markers = (
+            "delay", "throughput", "rtt", "pipeline", "tcp", "udp", "congestion",
+            "flow control", "cwnd", "ssthresh", "ack", "ip", "subnet", "cidr",
+            "routing", "forwarding", "dns", "http", "dhcp", "arp", "mac", "ethernet",
+            "switch", "router", "packet", "datagram", "bandwidth", "queue"
+        )
+
+        def _core_score(item: dict[str, Any]) -> int:
+            q_txt = str(item.get("question") or "").lower()
+            score = 0
+            if any(w in q_txt for w in weird_markers):
+                score -= 10
+            if any(c in q_txt for c in core_markers):
+                score += 3
+            if 45 <= len(q_txt) <= 450:
+                score += 1
+            return score
+
+        _rnd.shuffle(pool)
+        pool_sorted = sorted(pool, key=_core_score, reverse=True)
+        chosen = pool_sorted[:count] if pool_sorted else []
+
+        compact = [
             {
-                "chapter": q.get("chapter", 1),
-                "type": q.get("type", "mcq"),
-                "question": str(q.get("question") or "")[:240],
+                "chapter": int(q.get("chapter") or (chapters_list[0] if chapters_list else 1)),
+                "type": str(q.get("type") or "mcq").strip().lower(),
+                "question": str(q.get("question") or "")[:200],
                 "options": q.get("options") if isinstance(q.get("options"), list) else [],
-                "answer": str(q.get("answer") or "")[:180],
-                "explanation": str(q.get("explanation") or "")[:180],
+                "answer": str(q.get("answer") or "")[:150],
+                "explanation": str(q.get("explanation") or "")[:150],
             }
-            for q in seed_items[:count]
+            for q in chosen
         ]
 
-        prompt_txt = (
-            f"Take these reference NES 312 bank questions and modify/adapt them into {count} refined questions "
-            f"matching difficulty='{diff_raw}' ({diff_guide}), chapters={chapters_list or [1,2,3,4,5,6]}, and type='{q_type_raw}'.\n"
-            f"Return ONLY a valid JSON array of {count} objects with exact keys: "
-            f"chapter (int 1-6), type ('mcq' or 'solve'), question (str), options (list of 4 strings for mcq or []), answer (str), explanation (str).\n"
-            f"Bank questions to adapt: {_json.dumps(compact_seeds, ensure_ascii=False)}"
+        prompt = (
+            f"Adapt these NES 312 Computer Networks questions into EXACTLY {count} questions.\n"
+            f"Allowed chapters: {chapters_list or [1, 2, 3, 4, 5, 6]} (strictly stay in these chapters).\n"
+            f"Difficulty rule ({diff_raw}): "
+            f"easy=direct and simple; medium=standard NES 312 level; hard=STRICTLY HARD exam/challenging level: multi-step derivations, exact formulas, edge cases, bottlenecks, trade-offs, and non-trivial reasoning (never superficial definitions).\n"
+            f"Type rule ({q_type_raw}): "
+            f"mcq=4 options only; solve=calculation/problem-solving with empty options []; mixed=mix mcq and solve.\n"
+            f"Return ONLY a JSON array of objects with keys: chapter, type, question, options, answer, explanation.\n"
+            f"Items: {_json.dumps(compact, ensure_ascii=False)}"
         )
 
         generated: list[dict[str, Any]] = []
         for g_key in _ordered_quiz_gemini_keys():
             if generated:
                 break
-            for m_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            for m_name in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite"):
                 try:
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={g_key}"
                     req_obj = _ur.Request(
                         url,
                         data=_json.dumps({
-                            "contents": [{"role": "user", "parts": [{"text": prompt_txt}]}],
-                            "generationConfig": {"temperature": 0.55, "maxOutputTokens": 3000},
+                            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                            "generationConfig": {"temperature": 0.5, "maxOutputTokens": 2200},
                         }).encode("utf-8"),
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with _ur.urlopen(req_obj, timeout=14) as resp:
+                    with _ur.urlopen(req_obj, timeout=6) as resp:
                         body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                         cands = body.get("candidates") or []
                         if cands:
@@ -1389,42 +1595,37 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                             if parsed:
                                 generated = parsed
                                 break
-                except Exception as ge:
-                    print("[QUIZ_GEMINI_ERR]", m_name, ge)
+                except Exception:
                     continue
 
-        if not generated:
-            try:
-                g_txt = await asyncio.to_thread(
-                    _call_groq_chat,
-                    [{"role": "user", "content": prompt_txt}],
-                    0.5,
-                    2600,
-                )
-                generated = _extract_quiz_questions_robust(g_txt)
-            except Exception as qge:
-                print("[QUIZ_GROQ_ERR]", qge)
-                generated = []
-
         if generated:
-            normed: list[dict[str, Any]] = []
+            out_q: list[dict[str, Any]] = []
             for idx, item in enumerate(generated[:count], start=1):
                 if not isinstance(item, dict) or not str(item.get("question") or "").strip():
                     continue
                 ch_val = item.get("chapter", chapters_list[0] if chapters_list else 1)
                 try:
                     ch_int = int(re.findall(r"\d+", str(ch_val))[0])
-                    if not (1 <= ch_int <= 6):
+                    if chapters_list and ch_int not in chapters_list:
+                        ch_int = chosen[(idx - 1) % len(chosen)].get("chapter", chapters_list[0]) if chosen else chapters_list[0]
+                    elif not (1 <= ch_int <= 6):
                         ch_int = chapters_list[0] if chapters_list else 1
                 except Exception:
                     ch_int = chapters_list[0] if chapters_list else 1
+
                 qt = str(item.get("type") or ("mcq" if item.get("options") else "solve")).strip().lower()
-                if qt not in ("mcq", "solve"):
+                if q_type_raw in ("mcq", "solve"):
+                    qt = q_type_raw
+                elif qt not in ("mcq", "solve"):
                     qt = "mcq"
+
                 opts = item.get("options") if isinstance(item.get("options"), list) else []
                 if qt == "mcq" and len(opts) < 2:
                     opts = ["Option A", "Option B", "Option C", "Option D"]
-                normed.append({
+                elif qt == "solve":
+                    opts = []
+
+                out_q.append({
                     "id": idx,
                     "chapter": ch_int,
                     "type": qt,
@@ -1434,29 +1635,31 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     "answer": str(item.get("answer") or "").strip(),
                     "explanation": str(item.get("explanation") or "").strip(),
                 })
-            if normed:
+            if out_q:
                 return {
                     "ok": True,
-                    "source": "nes312_bank_adapted_by_api",
+                    "source": "nes312_bank_adapted",
                     "difficulty": diff_raw,
                     "question_type": q_type_raw,
-                    "count": len(normed),
-                    "questions": normed,
-                    "quiz": normed,
+                    "count": len(out_q),
+                    "questions": out_q,
+                    "quiz": out_q,
                 }
 
-        fallback_items = _light_fallback_adjust(select_bank_sample(count=count, chapters=chapters_list), difficulty=diff_raw)
-        for idx, it in enumerate(fallback_items, start=1):
+        fb = _light_fallback_adjust(chosen[:count], difficulty=diff_raw)
+        for idx, it in enumerate(fb, start=1):
             it["id"] = idx
             it["difficulty"] = diff_raw
+            if chapters_list and int(it.get("chapter") or 0) not in chapters_list:
+                it["chapter"] = chapters_list[0]
         return {
             "ok": True,
-            "source": "quiz_bank_cache_fallback",
+            "source": "quiz_bank_cache_fast",
             "difficulty": diff_raw,
             "question_type": q_type_raw,
-            "count": len(fallback_items),
-            "questions": fallback_items,
-            "quiz": fallback_items,
+            "count": len(fb),
+            "questions": fb,
+            "quiz": fb,
         }
     except Exception as exc:
         return {"ok": False, "source": "quiz_error", "detail": str(exc), "questions": [], "quiz": []}
