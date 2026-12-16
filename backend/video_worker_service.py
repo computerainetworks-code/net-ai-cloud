@@ -831,9 +831,11 @@ async def generate_mermaid_endpoint(req: _MermaidDiagramReq) -> dict[str, Any]:
 
 
 class _AskChatReq(BaseModel):
-    prompt: str = Field(default="", max_length=8000)
-    message: str = Field(default="", max_length=8000)
-    question: str = Field(default="", max_length=8000)
+    model_config = {"extra": "allow"}
+    prompt: str = Field(default="", max_length=12000)
+    message: str = Field(default="", max_length=12000)
+    question: str = Field(default="", max_length=12000)
+    text: str = Field(default="", max_length=12000)
     history: list[dict[str, Any]] = Field(default_factory=list)
     lang: str = Field(default="en")
     image_base64: str = Field(default="")
@@ -931,18 +933,38 @@ def _extract_image_parts(req: "_AskChatReq") -> list[dict[str, str]]:
 
 @app.post("/ask")
 async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
-    user_q = (req.prompt or req.message or req.question or "").strip()
+    extra_data = req.model_dump() if hasattr(req, "model_dump") else {}
+    user_q = (
+        req.prompt
+        or req.message
+        or req.question
+        or req.text
+        or str(extra_data.get("query") or extra_data.get("input") or "")
+    ).strip()
+
     img_parts = _extract_image_parts(req)
     if not user_q and not img_parts:
         raise HTTPException(status_code=400, detail="Empty prompt and no image provided.")
     if not user_q and img_parts:
-        user_q = "Analyze this network diagram/question for NES 312."
+        user_q = "Analyze this network diagram or question strictly within Computer Networks (NES 312)."
 
     low_q = user_q.lower()
-    direct_solve = any(k in low_q for k in ("حل لي", "حلها", "اعطني الحل", "الجواب النهائي", "solve directly", "give me the final answer"))
+    explicit_diagram = any(
+        k in low_q
+        for k in ("مخطط", "ارسم", "رسم", "diagram", "mermaid", "draw", "chart", "topology", "handshake")
+    )
+    direct_solve = any(
+        k in low_q
+        for k in ("حل لي", "حلها", "اعطني الحل", "الجواب النهائي", "solve directly", "give me the final answer")
+    )
 
     sys_prompt = (
-        "You are net.AI, a teaching assistant strictly for Computer Networks (NES 312).\n"
+        "You are net.AI, a strict teaching assistant exclusively for Computer Networks (NES 312).\n"
+        "- STRICT SCOPE RULE: Answer ONLY topics belonging to Computer Networks (NES 312), such as OSI/TCP-IP models, "
+        "Ethernet/MAC/ARP, IPv4/IPv6/CIDR/subnetting, routing (RIP/OSPF/BGP), TCP/UDP (3-way handshake, congestion/flow control, "
+        "Seq/Ack, sliding window), DNS/HTTP/DHCP/NAT, sockets, latency/throughput/RTT, and network diagrams/calculations.\n"
+        "- If a question is outside Computer Networks (NES 312), politely decline answering from outside the course material "
+        "and ask the user to ask a question from NES 312.\n"
         "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
         "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
         "- When an image is provided, inspect all text, IPs, masks, arrows, and labels carefully before answering.\n"
@@ -952,145 +974,63 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     )
 
     msgs: list[dict[str, Any]] = []
-    for item in (req.history or [])[-8:]:
-        role = str(item.get("role") or "").strip().lower()
-        txt = str(item.get("content") or item.get("text") or "").strip()
-        if txt and role in ("user", "assistant"):
-            msgs.append({"role": role, "content": txt[:2000]})
-
-    mode_note = "User requested direct answer." if direct_solve else "Use Socratic guidance unless direct answer requested."
-    msgs.append({"role": "user", "content": f"{user_q}\n\n[{mode_note}]"})
-
-    try:
-        reply_text = await asyncio.to_thread(_call_gemini_chat, msgs, sys_prompt, img_parts)
-        return {"answer": reply_text, "reply": reply_text, "provider": "gemini"}
-    except Exception as gem_exc:
-        # Safe fallback to Groq chat if Gemini key/endpoint rejects request (e.g. AQ.* key format)
-        try:
-            groq_msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
-            for m in msgs:
-                r = str(m.get("role") or "user")
-                t = str(m.get("content") or "").strip()
-                if t:
-                    groq_msgs.append({"role": "assistant" if r == "model" else r, "content": t})
-            if img_parts:
-                groq_msgs[-1]["content"] += "\n[Note: An image was attached by the user; explain any NES 312 concept clearly and note if visual inspection is limited.]"
-            fallback_reply = await asyncio.to_thread(_call_groq_chat, groq_msgs, 0.25)
-            return {"answer": fallback_reply, "reply": fallback_reply, "provider": "groq_fallback"}
-        except Exception as fallback_exc:
-            raise HTTPException(status_code=502, detail=f"Gemini error: {gem_exc} | Fallback error: {fallback_exc}")
-
-def _call_groq_chat(messages: list[dict[str, str]], temperature: float = 0.2, max_tokens: int = 900) -> str:
-    keys: list[str] = []
-    for k_name in ("GROQ_API_KEY", "Groq_API_KEY", "GROQ_API_KEY_1", "GROQ_API_KEY_2", "GROQ_API_KEY_3"):
-        val = (os.environ.get(k_name) or "").strip()
-        if val and val not in keys:
-            keys.append(val)
-    if not keys:
-        raise RuntimeError("Groq_API_KEY is missing in environment.")
-
-    primary_model = (os.environ.get("GROQ_CHAT_MODEL") or os.environ.get("GROQ_MODEL") or "qwen/qwen3.8-27b").strip()
-    default_chain = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "allam-2-7b"]
-    env_extra = [
-        m.strip()
-        for m in (os.environ.get("GROQ_FALLBACK_MODELS") or "").split(",")
-        if m.strip()
-    ]
-    models_to_try: list[str] = []
-    for m in [primary_model] + env_extra + default_chain:
-        if m and m not in models_to_try:
-            models_to_try.append(m)
-
-    rr_idx = getattr(_call_groq_chat, "_rr_idx", 0) % len(keys)
-    setattr(_call_groq_chat, "_rr_idx", rr_idx + 1)
-    ordered_keys = keys[rr_idx:] + keys[:rr_idx]
-
-    last_err: Exception | None = None
-    for m_idx, model_name in enumerate(models_to_try):
-        body = json.dumps({
-            "model": model_name,
-            "temperature": temperature,
-            "max_tokens": max(128, min(int(max_tokens), 1400)),
-            "messages": messages,
-        }).encode("utf-8")
-        for idx_k, groq_key in enumerate(ordered_keys):
-            req = urllib.request.Request(
-                "https://api.groq.com/openai/v1/chat/completions",
-                data=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {groq_key}",
-                    "User-Agent": "Mozilla/5.0",
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                parsed = json.loads(raw)
-                content = (
-                    parsed.get("choices", [{}])[0]
-                    .get("message", {})
-                    .get("content", "")
-                    .strip()
-                )
-                if not content:
-                    raise RuntimeError("Empty response from Groq.")
-                return content
-            except urllib.error.HTTPError as e:
-                detail = e.read().decode("utf-8", errors="replace") if e.fp else str(e)
-                last_err = RuntimeError(f"Groq HTTP {e.code}: {detail[:300]}")
-                if e.code == 429 and (idx_k + 1 < len(ordered_keys) or m_idx + 1 < len(models_to_try)):
-                    continue
-                if e.code in (400, 404) and m_idx + 1 < len(models_to_try):
-                    break
-                raise last_err from e
-            except Exception as e:
-                last_err = e
-                if idx_k + 1 < len(ordered_keys) or m_idx + 1 < len(models_to_try):
-                    continue
-                raise
-
-    if last_err:
-        raise last_err
-    raise RuntimeError("Groq call failed unexpectedly.")
-
-
-@app.post("/ask")
-async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
-    user_q = (req.prompt or req.message or req.question or "").strip()
-    if not user_q:
-        raise HTTPException(status_code=400, detail="Empty prompt.")
-
-    low_q = user_q.lower()
-    explicit_diagram = any(k in low_q for k in ("مخطط", "ارسم", "رسم", "diagram", "mermaid", "draw", "chart", "topology"))
-    direct_solve = any(k in low_q for k in ("حل لي", "حلها", "اعطني الحل", "الجواب النهائي", "solve directly", "give me the final answer"))
-
-    sys_prompt = (
-        "You are net.AI, a teaching assistant strictly for Computer Networks (NES 312).\n"
-        "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
-        "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
-        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram (like TCP 3-way handshake, "
-        "subnetting/IP path, routing, or protocol flow) genuinely clarifies the NES 312 explanation. Never add diagrams to every message.\n"
-        "- When including numbers, IPs, subnets, ports, or Seq/Ack values from the user's question, preserve every number and IP accurately."
-    )
-
-    msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
-    for item in (req.history or [])[-8:]:
-        role = str(item.get("role") or "").strip().lower()
-        txt = str(item.get("content") or item.get("text") or "").strip()
-        if txt and role in ("user", "assistant"):
-            msgs.append({"role": role, "content": txt[:2000]})
+    raw_hist = req.history if isinstance(req.history, list) else []
+    for item in raw_hist[-8:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or item.get("sender") or "").strip().lower()
+        txt = str(item.get("content") or item.get("text") or item.get("message") or "").strip()
+        if not txt:
+            continue
+        norm_role = "assistant" if role in ("assistant", "model", "bot", "ai") else "user"
+        msgs.append({"role": norm_role, "content": txt[:2000]})
 
     mode_note = "User requested direct answer." if direct_solve else "Use Socratic guidance unless direct answer requested."
     diag_note = "User explicitly requested a diagram." if explicit_diagram else "Include a ```mermaid ... ``` block ONLY if genuinely helpful for NES 312."
     msgs.append({"role": "user", "content": f"{user_q}\n\n[{mode_note} {diag_note}]"})
 
+    errors: list[str] = []
+
     try:
-        reply_text = await asyncio.to_thread(_call_groq_chat, msgs, 0.15)
-        return {"reply": reply_text, "response": reply_text, "answer": reply_text}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        reply_text = await asyncio.to_thread(_call_gemini_chat, msgs, sys_prompt, img_parts)
+        if reply_text and str(reply_text).strip():
+            clean_reply = str(reply_text).strip()
+            return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "provider": "gemini"}
+    except Exception as gem_exc:
+        errors.append(f"gemini: {gem_exc}")
+
+    try:
+        groq_msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+        for m in msgs:
+            r = str(m.get("role") or "user")
+            t = str(m.get("content") or "").strip()
+            if t:
+                groq_msgs.append({"role": "assistant" if r == "model" else r, "content": t})
+        if img_parts:
+            groq_msgs[-1]["content"] += "\n[Note: An image was attached; answer strictly within NES 312.]"
+        fallback_reply = await asyncio.to_thread(_call_groq_chat, groq_msgs, 0.15)
+        if fallback_reply and str(fallback_reply).strip():
+            clean_reply = str(fallback_reply).strip()
+            return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "provider": "groq"}
+    except Exception as groq_exc:
+        errors.append(f"groq: {groq_exc}")
+
+    # رد آمن ومباشر بدل إرجاع 502 خام للتطبيق وتعطيل الشات
+    safe_msg = (
+        "تعذر الوصول إلى مزود الذكاء الاصطناعي مؤقتاً، يرجى المحاولة مرة أخرى بعد قليل."
+        if (req.lang or "").lower().startswith("ar")
+        else "AI provider is temporarily busy or unreachable. Please try again in a moment."
+    )
+    return {
+        "ok": False,
+        "degraded": True,
+        "reply": safe_msg,
+        "response": safe_msg,
+        "answer": safe_msg,
+        "provider": "none",
+        "errors": errors,
+    }
+
 
 # --- Compatibility & Quiz routes ---
 from typing import Optional as _Opt
