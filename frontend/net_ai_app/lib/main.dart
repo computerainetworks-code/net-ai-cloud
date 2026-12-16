@@ -189,8 +189,12 @@ _ParsedSeq? _tryParseSequence(String code) {
   final steps = <_SeqStep>[];
 
   void addActor(String name) {
-    final clean = name.trim();
-    if (clean.isNotEmpty && !actors.contains(clean)) actors.add(clean);
+    var clean = name.trim().replaceAll(RegExp(r'^[-_]+|[-_]+$'), '').trim();
+    if (clean.toLowerCase() == 'client') clean = 'Client';
+    if (clean.toLowerCase() == 'server') clean = 'Server';
+    if (clean.isNotEmpty && clean.length >= 2 && !actors.contains(clean)) {
+      actors.add(clean);
+    }
   }
 
   for (final line in lines) {
@@ -405,7 +409,7 @@ class _SequenceDiagramPainter extends CustomPainter {
     final colW = size.width / count;
     const topY = 16.0;
     const boxH = 34.0;
-    const rowH = 54.0;
+    const rowH = 66.0;
     final bottomY = topY + boxH + 14 + seq.steps.length * rowH + 10;
 
     final centers = <String, double>{};
@@ -450,13 +454,16 @@ class _SequenceDiagramPainter extends CustomPainter {
       canvas.drawLine(Offset(x2, y), Offset(x2 - 7 * dir, y + 4.5), arrowPaint);
 
       if (st.label.isNotEmpty) {
+        final safeMaxW = (size.width - 32).clamp(100.0, 480.0);
+        final rawMidX = (x1 + x2) / 2;
+        final clampedX = rawMidX.clamp(safeMaxW / 2 + 16, size.width - safeMaxW / 2 - 16);
         _drawText(
           canvas,
           st.label,
-          Offset((x1 + x2) / 2, y - 13),
-          maxWidth: (x2 - x1).abs().clamp(80.0, 260.0),
+          Offset(clampedX, y - 14),
+          maxWidth: safeMaxW,
           color: textColor,
-          fontSize: 11.5,
+          fontSize: 11.0,
           bold: false,
         );
       }
@@ -1412,6 +1419,14 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     }
   }
 
+  void _notifyMic(BuildContext ctx, String msg) {
+  if (!ctx.mounted) return;
+  ScaffoldMessenger.of(ctx).hideCurrentSnackBar();
+  ScaffoldMessenger.of(ctx).showSnackBar(
+    SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
+  );
+}
+
   Future<String> _stopMicAndTranscribe() async {
     _stopRecProcessQuietly();
     await Future.delayed(const Duration(milliseconds: 120));
@@ -1447,9 +1462,18 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body);
-        return (data is Map ? (data['text'] ?? '') : '').toString().trim();
+        final txt = (data is Map ? (data['text'] ?? '') : '').toString().trim();
+        if (txt.isEmpty && mounted) {
+          if (context.mounted) _notifyMic(context, _t('لم يتم التقاط كلام واضح، حاول التحدث بوضوح.', 'No clear speech detected, please speak clearly.'));
+        }
+        return txt;
+      } else if (mounted) {
+        if (context.mounted) _notifyMic(context, _t('تعذر تحويل الصوت (HTTP ${resp.statusCode}).', 'Speech-to-text failed (HTTP ${resp.statusCode}).'));
       }
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        if (context.mounted) _notifyMic(context, _t('تعذر الاتصال بخدمة تحويل الصوت: \$e', 'Could not reach speech-to-text service: \$e'));
+      }
     } finally {
       if (mounted) setState(() => _isTranscribing = false);
     }
@@ -2720,6 +2744,18 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       if (status == 'failed') {
         throw Exception((data['error'] ?? 'Video worker failed').toString());
       }
+      if (status != 'completed' && status.isNotEmpty) {
+        throw Exception(_t(
+          'انتهت مهلة الانتظار قبل اكتمال الفيديو (الحالة الحالية: \$status). حاول مرة أخرى.',
+          'Timed out waiting for video completion (current status: \$status). Please retry.',
+        ));
+      }
+      if (status != 'completed' && status.isNotEmpty) {
+        throw Exception(_t(
+          'انتهت مهلة الانتظار قبل اكتمال الفيديو (الحالة الحالية: \$status). حاول مرة أخرى.',
+          'Timed out waiting for video completion (current status: \$status). Please retry.',
+        ));
+      }
 
       final rawUrl = (data['video_url'] ?? data['download_url'] ?? data['url_path'] ?? '')
           .toString()
@@ -3820,20 +3856,41 @@ Card(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           if (chLabel.isNotEmpty)
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: isDark ? const Color(0xFF1F2D38) : const Color(0xFFEAF2F8),
-                                  borderRadius: BorderRadius.circular(8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isDark ? const Color(0xFF1A2A36) : const Color(0xFFE6F0FA),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    widget.isArabic ? 'سؤال ${idx + 1}' : 'Question ${idx + 1}',
+                                    textDirection: TextDirection.ltr,
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                  ),
                                 ),
-                                child: Text(
-                                  chLabel,
-                                  textDirection: TextDirection.rtl,
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isDark ? const Color(0xFF1F2D38) : const Color(0xFFEAF2F8),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    () {
+                                      final m = RegExp(r'\d+').firstMatch(chLabel);
+                                      final n = m?.group(0);
+                                      if (n != null) {
+                                        return widget.isArabic ? 'الشابتر $n' : 'Chapter $n';
+                                      }
+                                      return chLabel;
+                                    }(),
+                                    textDirection: TextDirection.ltr,
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           const SizedBox(height: 8),
                           Text(
@@ -4174,26 +4231,7 @@ Card(
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: fg),
               ),
               const Spacer(),
-              TextButton.icon(
-                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                onPressed: () {
-                  setState(() {
-                    _showMyVideosView = false;
-                    _showVideosView = false;
-                    _showQuizView = false;
-                    if (showRaw) {
-                      _showRawMermaidIds.remove(cardKey);
-                    } else {
-                      _showRawMermaidIds.add(cardKey);
-                    }
-                  });
-                },
-                icon: Icon(showRaw ? Icons.account_tree : Icons.code, size: 15),
-                label: Text(
-                  showRaw ? _t('المخطط', 'Diagram') : _t('الكود', 'Code'),
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
+
               IconButton(
                 visualDensity: VisualDensity.compact,
                 tooltip: _t('نسخ المخطط', 'Copy Diagram'),
@@ -4205,7 +4243,7 @@ Card(
             ],
           ),
           const SizedBox(height: 8),
-          if (!showRaw && seq != null)
+          if (seq != null)
             Container(
               height: (68.0 + seq.steps.length * 54.0).clamp(150.0, 360.0),
               width: double.infinity,
@@ -4219,7 +4257,7 @@ Card(
                 painter: _SequenceDiagramPainter(seq: seq, isDark: isDark),
               ),
             )
-          else if (!showRaw && flow != null)
+          else if (flow != null)
             Container(
               height: (36.0 + flow.nodes.length * 76.0).clamp(140.0, 440.0),
               width: double.infinity,
@@ -4233,7 +4271,7 @@ Card(
                 painter: _NetworkFlowPainter(flow: flow, isDark: isDark),
               ),
             )
-          else if (!showRaw && flowNodes.isNotEmpty)
+          else if (flowNodes.isNotEmpty)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),

@@ -1263,7 +1263,7 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
         "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
         "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
         "- When an image is provided, inspect all text, IPs, masks, arrows, and labels carefully before answering.\n"
-        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram genuinely clarifies the NES 312 explanation.\n""- When generating a diagram: (1) Use ONLY the exact numbers from the question or NES 312 slide context—do not invent extra numbers or unasked initial values. (2) NEVER use rect, rgb(...), autonumber, alt, loop, or actor; use only participant Client and participant Server with simple arrows (->>, -->>, -x) and blank lines between steps so Flutter renders a spacious, uncluttered diagram. (3) Keep labels short and clear, and follow the diagram with a simple, well-structured Arabic explanation of what happens step-by-step and what happens if a packet/ACK is lost."
+        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram genuinely clarifies the NES 312 explanation.\n""- When generating a diagram: (1) Use ONLY the exact numbers and facts from the question or NES 312 slide context without inventing extra numbers. (2) NEVER use rect, rgb(...), autonumber, alt, loop, or actor; declare ONLY participant Client and participant Server (never add a third participant or hyphenated name like Server- or Client-). Use clean arrows (->>, -->>, -x) and blank lines between steps."
     )
 
     msgs: list[dict[str, Any]] = []
@@ -1462,6 +1462,65 @@ def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
                         pass
                     start_idx = None
     return objects
+
+
+
+
+@app.post("/transcribe")
+async def transcribe_audio_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
+    import base64 as _b64
+    import tempfile as _tmp
+    import subprocess as _sp
+
+    data = payload if isinstance(payload, dict) else {}
+    b64_str = str(data.get("audio_base64") or "").strip()
+    lang = str(data.get("lang") or "en").strip().lower()
+    if not b64_str:
+        return {"text": "", "error": "empty audio_base64"}
+
+    if "," in b64_str and b64_str.lower().startswith("data:"):
+        b64_str = b64_str.split(",", 1)[1].strip()
+
+    try:
+        audio_bytes = _b64.b64decode(b64_str, validate=False)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 audio: {exc}")
+
+    if len(audio_bytes) < 200:
+        return {"text": ""}
+
+    with _tmp.NamedTemporaryFile(suffix=".wav", delete=True) as tmp_wav:
+        tmp_wav.write(audio_bytes)
+        tmp_wav.flush()
+
+        # Try local whisper CLI if installed
+        try:
+            res = _sp.run(
+                ["whisper", tmp_wav.name, "--model", "base", "--output_format", "txt", "--output_dir", "/tmp"],
+                capture_output=True,
+                text=True,
+                timeout=40,
+            )
+            txt_path = Path("/tmp") / (Path(tmp_wav.name).stem + ".txt")
+            if res.returncode == 0 and txt_path.exists():
+                out_txt = txt_path.read_text(encoding="utf-8", errors="ignore").strip()
+                txt_path.unlink(missing_ok=True)
+                if out_txt:
+                    return {"text": out_txt}
+        except Exception:
+            pass
+
+        # Fallback: try SpeechRecognition / google if available
+        try:
+            import speech_recognition as _sr  # type: ignore
+            rec = _sr.Recognizer()
+            with _sr.AudioFile(tmp_wav.name) as src:
+                rec_audio = rec.record(src)
+            locale = "ar-JO" if lang.startswith("ar") else "en-US"
+            text_out = rec.recognize_google(rec_audio, language=locale)
+            return {"text": str(text_out or "").strip()}
+        except Exception as exc:
+            return {"text": "", "error": f"No STT engine available on backend: {exc}"}
 
 
 @app.post("/quiz")
