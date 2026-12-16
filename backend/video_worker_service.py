@@ -628,7 +628,7 @@ async def _synth_slide_audio(narration: str, out_mp3: Path, is_ar: bool, tmp_dir
     for voice_try in [en_voice, "en-US-JennyNeural", "en-GB-RyanNeural"]:
         try:
             comm = edge_tts.Communicate(text=clean, voice=voice_try, rate=rate)
-            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=35.0)
+            await asyncio.wait_for(comm.save(str(out_mp3)), timeout=12.0)
             if out_mp3.exists() and out_mp3.stat().st_size > 2048:
                 return
         except Exception:
@@ -662,13 +662,13 @@ async def _encode_slide_clip(png_path: Path, mp3_path: Path, out_ts: Path) -> No
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
                 "-crf",
-                "22",
+                "27",
                 "-pix_fmt",
                 "yuv420p",
                 "-r",
-                "24",
+                "12",
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -694,9 +694,7 @@ async def _encode_slide_clip(png_path: Path, mp3_path: Path, out_ts: Path) -> No
                 "-i",
                 str(out_mp4),
                 "-c:v",
-                "libx264",
-                "-crf",
-                "22",
+                "copy",
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",

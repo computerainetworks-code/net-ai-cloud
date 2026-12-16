@@ -18,7 +18,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-const String kDefaultBackendUrl = 'https://net-ai.onrender.com';
+const String kChatBackendUrl = 'https://net-ai.onrender.com';
+const String kVideoWorkerUrl = 'https://net-ai-backend.onrender.com';
+const String kDefaultBackendUrl = kChatBackendUrl;
 const int kMaxImagesPerMessage = 3;
 
 void main() {
@@ -1459,7 +1461,15 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             final words = res.recognizedWords.trim();
             if (words.isNotEmpty) {
               _liveSpokenText = words;
-              if (mounted) setState(() => _isSpeakingNow = true);
+              if (mounted) {
+                setState(() {
+                  _isSpeakingNow = true;
+                  _msgController.text = words;
+                  _msgController.selection = TextSelection.fromPosition(
+                    TextPosition(offset: _msgController.text.length),
+                  );
+                });
+              }
             }
           },
         );
@@ -1928,7 +1938,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       final resp = await http
           .post(
-            Uri.parse('$kDefaultBackendUrl/ask'),
+            Uri.parse('$kChatBackendUrl/ask'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(payload),
           )
@@ -2798,7 +2808,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     try {
       final resp = await http
           .post(
-            Uri.parse('$kDefaultBackendUrl/video/jobs'),
+            Uri.parse('$kVideoWorkerUrl/video/jobs'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'topic': cleanTopic,
@@ -5083,6 +5093,16 @@ Card(
   }
 
   Future<void> _sendMessage() async {
+    if (_isRecordingVoice) {
+      final voiceCaptured = await _stopMicAndTranscribe();
+      if (voiceCaptured.isNotEmpty) {
+        final cur = _msgController.text.trim();
+        _msgController.text = cur.isEmpty ? voiceCaptured : '$cur $voiceCaptured';
+        _msgController.selection = TextSelection.fromPosition(
+          TextPosition(offset: _msgController.text.length),
+        );
+      }
+    }
     if (_isSending || _isTranscribing) return;
     if (_isRecordingVoice) {
       final spokenText = await _stopMicAndTranscribe();
