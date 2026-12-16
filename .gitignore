@@ -20,3 +20,8 @@ frontend/net_ai_app/build/
 *_backup*/
 backup/
 backups/
+*.bak*
+*.log
+.packages
+node_modules/
+.DS_Store

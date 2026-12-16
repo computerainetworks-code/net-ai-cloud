@@ -2129,7 +2129,14 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     return null;
   }
 
+  final Map<String, String> _assetVideoUrlCache = <String, String>{};
+
   Future<String?> _lookupUrlFromNetworkVideosAsset(String targetTitle) async {
+    final key = targetTitle.trim().toLowerCase();
+    if (key.isEmpty) return null;
+    if (_assetVideoUrlCache.containsKey(key)) {
+      return _assetVideoUrlCache[key];
+    }
     try {
       final raw = await rootBundle.loadString('assets/network_videos.txt');
       for (final rawLine in raw.split('\n')) {
@@ -2137,17 +2144,19 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         if (line.isEmpty || line.startsWith('#')) continue;
         if (line.contains('|')) {
           final parts = line.split('|');
-          final candidateTitle = parts.first.trim();
+          final candidateTitle = parts.first.trim().toLowerCase();
           final candidateUrl = parts.sublist(1).join('|').trim();
-          if (candidateTitle.toLowerCase() == targetTitle.toLowerCase() &&
-              candidateUrl.isNotEmpty) {
-            return candidateUrl;
+          if (candidateTitle.isNotEmpty && candidateUrl.isNotEmpty) {
+            _assetVideoUrlCache[candidateTitle] = candidateUrl;
           }
         }
       }
+      return _assetVideoUrlCache[key];
     } catch (_) {}
     return null;
   }
+
+
 
   Future<void> _playSelectedVideo() async {
     if (_isPreparingVideo) return;
@@ -2257,9 +2266,9 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       try {
         final np = player.platform as dynamic;
         await np.setProperty('cache', 'yes');
-        await np.setProperty('cache-secs', '18');
-        await np.setProperty('demuxer-max-bytes', '67108864');
-        await np.setProperty('demuxer-max-back-bytes', '16777216');
+        await np.setProperty('cache-secs', '4');
+        await np.setProperty('demuxer-max-bytes', '16777216');
+        await np.setProperty('demuxer-max-back-bytes', '4194304');
         await np.setProperty('scale', 'bilinear');
         await np.setProperty('cscale', 'bilinear');
         await np.setProperty('dscale', 'bilinear');
@@ -3293,87 +3302,71 @@ void _playSoftAlertChime() {
                   final topic = item['topic'] ?? 'Video';
                   final dateStr = (item['created_at'] ?? '').split('T').first;
                   final selected = _selectedMyVideoKey == id;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      setState(() {
-                        _selectedMyVideoKey = id;
-                        _myVideoFullscreen = false;
-                      });
-                      _playGeneratedVideo(item);
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
+                  return Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      color: selected
+                          ? (isDark ? const Color(0xFF1E2D26) : const Color(0xFFECFDF5))
+                          : (isDark ? const Color(0xFF1A1F29) : Colors.white),
+                      border: Border.all(
                         color: selected
-                            ? (isDark ? const Color(0xFF1E2D26) : const Color(0xFFECFDF5))
-                            : (isDark ? const Color(0xFF1A1F29) : Colors.white),
-                        border: Border.all(
-                          color: selected
-                              ? const Color(0xFF16A34A)
-                              : (isDark ? Colors.white12 : Colors.black12),
-                          width: selected ? 1.8 : 1,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF16A34A).withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Icon(Icons.smart_display_rounded, color: Color(0xFF16A34A), size: 26),
-                          ),
-                          Column(
-                            children: [
-                              Text(
-                                topic,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                              ),
-                              if (dateStr.isNotEmpty) ...[
-                                const SizedBox(height: 3),
-                                Text(
-                                  dateStr,
-                                  style: TextStyle(fontSize: 11, color: isDark ? Colors.white54 : Colors.black54),
-                                ),
-                              ],
-                            ],
-                          ),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                tooltip: _t('تشغيل', 'Play'),
-                                icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                                onPressed: () {
-                                  setState(() {
-                                    _selectedMyVideoKey = id;
-                                    _myVideoFullscreen = false;
-                                  });
-                                  _playGeneratedVideo(item);
-                                },
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                tooltip: _t('حذف', 'Delete'),
-                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
-                                onPressed: () => _deleteMyGeneratedVideo(id),
-                              ),
-                            ],
-                          ),
-                        ],
+                            ? const Color(0xFF16A34A)
+                            : (isDark ? Colors.white12 : Colors.black12),
+                        width: selected ? 1.8 : 1,
                       ),
                     ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              topic,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textDirection: _detectTextDirection(topic, fallbackArabic: widget.isArabic),
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                            ),
+                            if (dateStr.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                dateStr,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isDark ? Colors.white60 : Colors.black54,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            TextButton.icon(
+                              onPressed: () {
+                                setState(() {
+                                  _selectedMyVideoKey = id;
+                                  _myVideoFullscreen = false;
+                                });
+                                _playGeneratedVideo(item);
+                              },
+                              icon: const Icon(Icons.play_arrow, size: 17),
+                              label: Text(_t('تشغيل', 'Play')),
+                            ),
+                            IconButton(
+                              tooltip: _t('حذف', 'Delete'),
+                              onPressed: () => _deleteMyGeneratedVideo(id),
+                              icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   );
+                  if (false) { const SizedBox.shrink(); }
                 },
               ),
             ),
@@ -3799,20 +3792,22 @@ Card(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                'Question ${idx + 1}',
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                              if (chLabel.isNotEmpty)
-                                Chip(
-                                  label: Text(chLabel, style: const TextStyle(fontSize: 11.5)),
-                                  visualDensity: VisualDensity.compact,
+                          if (chLabel.isNotEmpty)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: isDark ? const Color(0xFF1F2D38) : const Color(0xFFEAF2F8),
+                                  borderRadius: BorderRadius.circular(8),
                                 ),
-                            ],
-                          ),
+                                child: Text(
+                                  chLabel,
+                                  textDirection: TextDirection.rtl,
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
                           const SizedBox(height: 8),
                           Text(
                             qText,
