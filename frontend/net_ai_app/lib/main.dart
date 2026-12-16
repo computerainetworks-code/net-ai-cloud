@@ -1537,10 +1537,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
       if (modelPath == null) return '';
 
-      final langArg = widget.isArabic ? 'ar' : 'en';
-      final promptHint = widget.isArabic
-          ? 'أسئلة وشرح مادة شبكات الحاسوب بروتوكولات TCP UDP IP DNS'
-          : 'Computer networks TCP UDP IP DNS routing protocols';
+      const promptHint = 'شبكات الحاسوب TCP UDP IP DNS routing subnetting packet';
       final res = await Process.run(
         binPath,
         [
@@ -1549,7 +1546,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           '-f',
           wavPath,
           '-l',
-          langArg,
+          'auto',
           '--prompt',
           promptHint,
           '-nt',
@@ -1558,15 +1555,10 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       ).timeout(const Duration(seconds: 40));
 
       if (res.exitCode == 0) {
-        var cleaned = res.stdout
-            .toString()
-            .replaceAll(RegExp(r'\[.*?\]'), ' ')
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-        cleaned = cleaned.replaceAllMapped(
-          RegExp(r'\b([\w\u0600-\u06FF']+(?:\s+[\w\u0600-\u06FF']+){0,2})\s+\1\b', caseSensitive: false),
-          (m) => m.group(1) ?? '',
-        ).replaceAll(RegExp(r'\s+'), ' ').trim();
+        var cleaned = res.stdout.toString().trim();
+        cleaned = cleaned.split('\n').map((line) => line.trim()).where((line) => line.isNotEmpty).join(' ');
+        cleaned = cleaned.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
+        cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
         return cleaned;
       }
     } catch (_) {}
