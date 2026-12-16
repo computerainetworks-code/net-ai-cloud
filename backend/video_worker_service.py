@@ -832,15 +832,15 @@ async def generate_mermaid_endpoint(req: _MermaidDiagramReq) -> dict[str, Any]:
 
 class _AskChatReq(BaseModel):
     model_config = {"extra": "allow"}
-    prompt: str = Field(default="", max_length=12000)
-    message: str = Field(default="", max_length=12000)
-    question: str = Field(default="", max_length=12000)
-    text: str = Field(default="", max_length=12000)
-    history: list[dict[str, Any]] = Field(default_factory=list)
-    lang: str = Field(default="en")
-    image_base64: str = Field(default="")
-    image_mime_type: str = Field(default="image/jpeg")
-    images: list[dict[str, Any]] = Field(default_factory=list)
+    prompt: Any = Field(default="")
+    message: Any = Field(default="")
+    question: Any = Field(default="")
+    text: Any = Field(default="")
+    history: Any = Field(default_factory=list)
+    lang: Any = Field(default="en")
+    image_base64: Any = Field(default="")
+    image_mime_type: Any = Field(default="image/jpeg")
+    images: Any = Field(default_factory=list)
 
 
 def _call_gemini_chat(
@@ -1116,10 +1116,6 @@ def _build_nes312_chapter_slots(count: int, chapters_pool: list[int]) -> list[in
     return slots[:count]
 
 
-@app.post("/quiz")
-@app.post("/generate-quiz")
-@app.post("/quiz/generate")
-@app.post("/generate_quiz")
 def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
     if not raw_text or not isinstance(raw_text, str):
         return []
@@ -1172,6 +1168,10 @@ def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
     return objects
 
 
+@app.post("/quiz")
+@app.post("/generate-quiz")
+@app.post("/quiz/generate")
+@app.post("/generate_quiz")
 async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
     data = payload if isinstance(payload, dict) else {}
 
