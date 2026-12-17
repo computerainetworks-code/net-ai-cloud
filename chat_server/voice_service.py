@@ -10,8 +10,8 @@ from common_keys import _ordered_voice_gemini_keys
 router = APIRouter()
 
 MODELS_PRIORITY = (
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
 )
 
 _HALLUCINATION_EXACT = {

@@ -129,7 +129,7 @@ def get_available_gemini_models(api_key: str) -> List[str]:
         ordered = list(dict.fromkeys(([env_model] if env_model else []) + discovered))
     else:
         ordered = list(dict.fromkeys(([env_model] if env_model else []) + [
-            "gemini-2.5-flash",
+            "gemini-flash-lite-latest",
             "gemini-2.0-flash",
             "gemini-1.5-flash",
         ]))
