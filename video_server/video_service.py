@@ -165,3 +165,92 @@ app.include_router(router)
 @app.get("/health")
 async def _health():
     return {"status": "ok"}
+
+
+# === VIDEO JOBS ENDPOINTS ===
+import asyncio as _asyncio
+import time as _time
+import uuid as _uuid
+from fastapi import HTTPException as _HTTPException, Request as _Request
+
+_VIDEO_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[str, Any]) -> None:
+    job = _VIDEO_JOBS.get(job_id)
+    if not job:
+        return
+    job["status"] = "processing"
+    job["progress"] = 20
+    try:
+        merged = dict(raw_payload)
+        merged.setdefault("topic", topic)
+        merged.setdefault("lang", lang)
+        result = await generate_video_endpoint(merged)
+        if isinstance(result, dict) and result.get("error"):
+            job["status"] = "failed"
+            job["error"] = str(result["error"])
+            job["progress"] = 100
+        else:
+            job["status"] = "completed"
+            job["progress"] = 100
+            job["result"] = result
+            job["video"] = result
+    except Exception as exc:
+        job["status"] = "failed"
+        job["error"] = str(exc)
+        job["progress"] = 100
+    finally:
+        job["updated_at"] = _time.time()
+
+
+@app.post("/video/jobs")
+async def create_video_job(request: _Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    topic = str(
+        payload.get("topic")
+        or payload.get("prompt")
+        or payload.get("title")
+        or payload.get("text")
+        or ""
+    ).strip()
+    lang = str(payload.get("lang") or payload.get("language") or "en").strip().lower()
+
+    if not topic:
+        raise _HTTPException(status_code=400, detail="topic or prompt is required")
+
+    job_id = str(_uuid.uuid4())
+    now = _time.time()
+    job_record: Dict[str, Any] = {
+        "job_id": job_id,
+        "id": job_id,
+        "status": "queued",
+        "progress": 5,
+        "topic": topic,
+        "lang": lang,
+        "created_at": now,
+        "updated_at": now,
+    }
+    _VIDEO_JOBS[job_id] = job_record
+    _asyncio.create_task(_run_video_job(job_id, topic, lang, payload))
+    return job_record
+
+
+@app.get("/video/jobs/{job_id}")
+async def get_video_job(job_id: str):
+    job = _VIDEO_JOBS.get(job_id)
+    if not job:
+        raise _HTTPException(status_code=404, detail="Video job not found")
+    return job
+
+
+@app.delete("/video/jobs/{job_id}")
+async def delete_video_job(job_id: str):
+    _VIDEO_JOBS.pop(job_id, None)
+    return {"deleted": True, "job_id": job_id}

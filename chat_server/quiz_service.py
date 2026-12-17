@@ -313,6 +313,9 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     per_ch_items.append(q_copy)
 
         full_bank = select_bank_sample(count=250, chapters=chapters_list)
+        if chapters_list:
+            full_bank = [q for q in full_bank if int(q.get("chapter") or 0) in chapters_list]
+            per_ch_items = [q for q in per_ch_items if int(q.get("chapter") or 0) in chapters_list]
         source_candidates: list[dict[str, Any]] = []
         seen_seed: set[str] = set()
 
@@ -442,7 +445,7 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
             f"Using the provided NES 312 Computer Networks bank questions as reference, create EXACTLY {count} distinct questions.\n"
             f"Difficulty rule ({diff_raw}): Keep difficulty AT LEAST equal to or HARDER than the reference questions (never easier/shallower). "
             f"If difficulty is 'hard', make them challenging exam questions with multi-step reasoning, formulas, edge cases, and bottlenecks.\n"
-            f"Allowed chapters: {target_chapters}. Distribute questions across ALL allowed chapters evenly (including chapters 5 and 6 whenever present).\n"
+            f"Allowed chapters: {target_chapters}. CRITICAL RULE: Every single question, its options, answer, and explanation MUST belong STRICTLY to its assigned chapter's topic:\n"+ "\n".join([f"  - Chapter {c}: {_NES312_CHAPTER_TOPICS.get(c, f'NES 312 Chapter {c}')}" for c in target_chapters]) + "\n"+ "Never mix concepts, protocols, or options from a different chapter into a question assigned to another chapter.\n"
             f"Type rule ({q_type_raw}): mcq=4 options; solve=calculation/problem-solving with options []; mixed=mix mcq and solve.\n"
             f"Return ONLY a valid JSON array of EXACTLY {count} objects with keys: chapter, type, question, options, answer, explanation.\n"
             f"Reference items: {_json.dumps(compact, ensure_ascii=False)}"
