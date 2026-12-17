@@ -202,6 +202,16 @@ async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[s
                 dl = f"/video/file/{ck}"
             job["cache_key"] = ck
             job["download_url"] = dl
+            ck = ""
+            dl = ""
+            if isinstance(result, dict):
+                ck = str(result.get("cache_key") or result.get("file_key") or result.get("id") or job_id).strip()
+                dl = str(result.get("download_url") or result.get("video_url") or f"/video/file/{ck}").strip()
+            else:
+                ck = job_id
+                dl = f"/video/file/{ck}"
+            job["cache_key"] = ck
+            job["download_url"] = dl
             job["status"] = "completed"
             job["progress"] = 100
             job["result"] = result
