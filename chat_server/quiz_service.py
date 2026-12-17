@@ -435,7 +435,8 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     seen_q.add(norm_key)
                     cloned = dict(base_q)
                     cloned["question"] = cand_text
-                    out.append(_normalize_q(cloned, start_id + len(out), forced_chapter=ch_target))
+                    det_ch = _detect_chapter_from_q(cloned, ch_target)
+                    out.append(_normalize_q(cloned, start_id + len(out), forced_chapter=det_ch))
                 round_num += 1
                 if round_num > 30:
                     break
@@ -481,10 +482,46 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 except Exception:
                     continue
 
+        _CH_KEYWORDS = {
+            1: ("access network", "dslam", "cmts", "ftth", "hfc", "circuit switching", "packet switching", "propagation delay", "transmission delay", "queuing delay", "processing delay", "throughput", "core", "edge"),
+            2: ("http", "dns", "smtp", "pop3", "imap", "socket", "af_inet", "sock_stream", "sock_dgram", "persistent connection", "cookie", "web caching"),
+            3: ("tcp", "udp", "cwnd", "ssthresh", "congestion control", "flow control", "3-way handshake", "syn", "fin", "ack", "sequence number", "checksum", "rdt", "go-back-n", "sr", "selective repeat", "pipelined"),
+            4: ("ipv4", "ipv6", "subnet", "cidr", "/2", "/3", "nat", "forwarding table", "longest prefix", "dhcp", "icmp", "router"),
+            5: ("ospf", "rip", "bgp", "dijkstra", "bellman-ford", "link state", "distance vector", "autonomous system", "as", "sdn", "routing"),
+            6: ("mac", "arp", "ethernet", "vlan", "switch", "csma/cd", "csma/ca", "aloha", "crc", "link layer", "frame"),
+        }
+
+        def _detect_chapter_from_q(item: dict[str, Any], fallback_ch: int) -> int:
+            txt = " ".join([
+                str(item.get("question") or ""),
+                " ".join(str(x) for x in (item.get("options") or []) if isinstance(x, str)),
+                str(item.get("answer") or ""),
+            ]).lower()
+            scores = {c: 0 for c in range(1, 7)}
+            for ch_id, kws in _CH_KEYWORDS.items():
+                for kw in kws:
+                    if re.search(r"\b" + re.escape(kw) + r"\b", txt):
+                        scores[ch_id] += 2 if len(kw) > 3 else 1
+            best_ch = max(scores, key=lambda k: scores[k])
+            if scores[best_ch] > 0:
+                if chapters_list and best_ch not in chapters_list:
+                    return chapters_list[0]
+                return best_ch
+            try:
+                raw_c = int(re.findall(r"\d+", str(item.get("chapter") or ""))[0])
+                if chapters_list and raw_c in chapters_list:
+                    return raw_c
+                if not chapters_list and 1 <= raw_c <= 6:
+                    return raw_c
+            except Exception:
+                pass
+            return fallback_ch
+
         out_q: list[dict[str, Any]] = []
         for i, item in enumerate(generated[:count], start=1):
-            forced_ch = target_chapters[(i - 1) % len(target_chapters)]
-            out_q.append(_normalize_q(item, i, forced_chapter=forced_ch))
+            base_target = target_chapters[(i - 1) % len(target_chapters)]
+            matched_ch = _detect_chapter_from_q(item, base_target)
+            out_q.append(_normalize_q(item, i, forced_chapter=matched_ch))
 
         if len(out_q) < count:
             missing = count - len(out_q)

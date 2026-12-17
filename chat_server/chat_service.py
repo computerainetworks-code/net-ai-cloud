@@ -458,3 +458,5 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     }
 
 
+
+# Mermaid strict rule: always use `flowchart TD` or `sequenceDiagram`, short alphanumeric node IDs like A[Start] --> B[End], avoid special characters or unquoted parentheses inside labels.

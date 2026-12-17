@@ -36,3 +36,5 @@ async def health():
         "gemini_keys": len(keys.get_active_gemini_keys()),
         "groq_keys": len(keys.get_active_groq_keys()),
     }
+
+# Mermaid strict rule: always use `flowchart TD` or `sequenceDiagram`, short alphanumeric node IDs like A[Start] --> B[End], avoid special characters or unquoted parentheses inside labels.
