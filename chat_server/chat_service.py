@@ -320,38 +320,73 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
     if explicit_ctx and explicit_ctx.strip():
         parts.append(explicit_ctx.strip()[:2500])
 
+    q_low = (query or "").lower()
+    is_meta_q = any(k in q_low for k in (
+        "syllabus", "course", "instructor", "professor", "lecturer", "doctor", "dr.", "email", "e-mail",
+        "office hours", "grading", "textbook", "nes 312", "nes312",
+        "سيلبس", "منهاج", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "المادة", "معلومات المادة",
+        "الساعات المكتبية", "توزيع العلامات", "الكتاب المقرر", "الشباتر"
+    ))
+
     api_key = os.environ.get("PINECONE_API_KEY", "").strip()
     index_name = (os.environ.get("PINECONE_INDEX_NAME") or "netaiproj").strip()
+    namespace = (os.environ.get("PINECONE_NAMESPACE") or "__default__").strip()
     if api_key and index_name and query.strip():
         try:
+            import urllib.request
+            import json as _json
             from pinecone import Pinecone  # type: ignore
+
             pc = Pinecone(api_key=api_key)
-            idx = pc.Index(index_name)
-            emb = pc.inference.embed(
-                model="llama-text-embed-v2",
-                inputs=[query[:800]],
-                parameters={"input_type": "query"},
-            )
-            vec = emb[0]["values"] if emb and len(emb) > 0 else None
-            if vec:
-                res = idx.query(vector=vec, top_k=5, include_metadata=True)
-                matches = getattr(res, "matches", None) or (res.get("matches") if isinstance(res, dict) else []) or []
-                for m in matches:
-                    score = getattr(m, "score", None)
-                    if score is None and isinstance(m, dict):
-                        score = m.get("score")
-                    if score is not None and float(score) < 0.25:
-                        continue
-                    meta = getattr(m, "metadata", None) or (m.get("metadata") if isinstance(m, dict) else {}) or {}
-                    txt = str(meta.get("text") or meta.get("chunk") or meta.get("content") or "").strip()
-                    if txt:
-                        parts.append(txt[:1000])
+            desc = pc.describe_index(index_name)
+            host = getattr(desc, "host", None) or (desc.get("host") if isinstance(desc, dict) else "")
+            if host:
+                if not str(host).startswith("http"):
+                    host = f"https://{host}"
+                search_queries = [query[:800]]
+                if is_meta_q:
+                    search_queries.extend([
+                        "NES 312 syllabus instructor doctor professor email office hours course overview",
+                        "NES 312 Syllabus",
+                    ])
+                seen_chunks: set[str] = set()
+                url = f"{host}/namespaces/{namespace}/documents/search"
+                for q_str in search_queries:
+                    payload = _json.dumps({
+                        "top_k": 8 if is_meta_q else 5,
+                        "include_fields": ["chunk_text", "title"],
+                        "score_by": [
+                            {"type": "embed", "field": "chunk_text", "query": q_str}
+                        ],
+                    }).encode("utf-8")
+                    req = urllib.request.Request(
+                        url,
+                        data=payload,
+                        method="POST",
+                        headers={
+                            "Content-Type": "application/json",
+                            "Api-Key": api_key,
+                            "X-Pinecone-API-Version": "2026-07",
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        data = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    matches = data.get("matches") or data.get("documents") or data.get("results") or []
+                    for m in matches:
+                        if not isinstance(m, dict):
+                            continue
+                        txt = str(m.get("chunk_text") or m.get("text") or m.get("content") or "").strip()
+                        title_s = str(m.get("title") or m.get("_id") or "").strip()
+                        combined_txt = f"[{title_s}] {txt}" if title_s and title_s.lower() not in txt.lower() else txt
+                        norm_key = combined_txt[:220].lower()
+                        if combined_txt and norm_key not in seen_chunks:
+                            seen_chunks.add(norm_key)
+                            parts.append(combined_txt[:1200])
         except Exception:
             pass
 
     combined = "\n---\n".join(p for p in parts if p)
-    return combined[:3800]
-
+    return combined[:4500]
 
 def _sanitize_mermaid_code(raw_code: str) -> str:
     txt = (raw_code or "").strip()

@@ -384,10 +384,7 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 full_bank = strict_candidates
         else:
             full_bank = [q for q in full_bank if not _is_dangling_context_question(q)]
-            per_ch_items = [
-                q for q in per_ch_items
-                if _infer_true_chapter(q, int(_to_int_safe(q.get("chapter"), 0))) in chapters_list
-            ]
+            per_ch_items = [q for q in per_ch_items if not _is_dangling_context_question(q)]
 
         source_candidates: list[dict[str, Any]] = []
         seen_seed: set[str] = set()
