@@ -192,6 +192,16 @@ async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[s
             job["error"] = str(result["error"])
             job["progress"] = 100
         else:
+            ck = ""
+            dl = ""
+            if isinstance(result, dict):
+                ck = str(result.get("cache_key") or result.get("file_key") or result.get("id") or job_id).strip()
+                dl = str(result.get("download_url") or result.get("video_url") or f"/video/file/{ck}").strip()
+            else:
+                ck = job_id
+                dl = f"/video/file/{ck}"
+            job["cache_key"] = ck
+            job["download_url"] = dl
             job["status"] = "completed"
             job["progress"] = 100
             job["result"] = result
@@ -254,3 +264,24 @@ async def get_video_job(job_id: str):
 async def delete_video_job(job_id: str):
     _VIDEO_JOBS.pop(job_id, None)
     return {"deleted": True, "job_id": job_id}
+
+
+from fastapi.responses import FileResponse as _FileResponse, Response as _Response
+
+@app.get("/video/file/{file_key}")
+async def serve_video_file(file_key: str):
+    if not file_key or file_key == "null":
+        raise _HTTPException(status_code=404, detail="Invalid video file key")
+    search_dirs = [
+        Path("/tmp"),
+        Path("/tmp/net_ai_videos"),
+        Path(__file__).resolve().parent,
+    ]
+    for d in search_dirs:
+        if not d.exists():
+            continue
+        for candidate in d.rglob(f"*{file_key}*"):
+            if candidate.is_file() and candidate.suffix.lower() in (".mp4", ".webm", ".mov", ".mp3", ".wav"):
+                media = "video/mp4" if candidate.suffix.lower() == ".mp4" else "application/octet-stream"
+                return _FileResponse(path=str(candidate), media_type=media, filename=candidate.name)
+    raise _HTTPException(status_code=404, detail="Video file not found on server")

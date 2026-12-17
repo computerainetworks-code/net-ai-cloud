@@ -521,6 +521,9 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
         for i, item in enumerate(generated[:count], start=1):
             base_target = target_chapters[(i - 1) % len(target_chapters)]
             matched_ch = _detect_chapter_from_q(item, base_target)
+            # If user requested specific chapters and question is outside them, remap or keep within allowed chapters
+            if chapters_list and matched_ch not in chapters_list:
+                matched_ch = chapters_list[0]
             out_q.append(_normalize_q(item, i, forced_chapter=matched_ch))
 
         if len(out_q) < count:

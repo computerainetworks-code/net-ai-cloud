@@ -749,3 +749,12 @@ def _load_local_quiz_bank_questions(chapter=None, difficulty=None, q_type=None, 
 
     _rand_bank.shuffle(pool)
     return pool[: max(1, int(limit or 10))]
+
+
+def _role_ordered_keys(keys: list[str], role: str = "chat") -> list[str]:
+    clean = [k.strip() for k in (keys or []) if isinstance(k, str) and k.strip()]
+    if len(clean) <= 1:
+        return clean
+    role_map = {"video": 0, "chat": 1, "quiz": 2, "voice": 3}
+    idx = role_map.get((role or "chat").lower(), 0) % len(clean)
+    return clean[idx:] + clean[:idx]
