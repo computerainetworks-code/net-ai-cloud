@@ -595,15 +595,35 @@ Future<String?> _pickLinuxImagePath(String title) async {
   return null;
 }
 
+Uint8List _normalizeWavBytes(Uint8List rawBytes) {
+  if (rawBytes.length <= 44) return rawBytes;
+  final out = Uint8List.fromList(rawBytes);
+  final bd = ByteData.sublistView(out);
+  int maxPeak = 1;
+  for (int i = 44; i + 1 < out.length; i += 2) {
+    final s = bd.getInt16(i, Endian.little).abs();
+    if (s > maxPeak) maxPeak = s;
+  }
+  // رفع الصوت الخفيف تلقائياً للوصول إلى مستوى واضح دون تشويه
+  double gain = 24000.0 / maxPeak;
+  if (gain < 1.0) gain = 1.0;
+  if (gain > 8.0) gain = 8.0;
+  if (gain <= 1.05) return out;
+  for (int i = 44; i + 1 < out.length; i += 2) {
+    final s = bd.getInt16(i, Endian.little);
+    final boosted = (s * gain).round().clamp(-32767, 32767);
+    bd.setInt16(i, boosted, Endian.little);
+  }
+  return out;
+}
+
 class _StaticVoiceColorBars extends StatelessWidget {
   final bool isSpeaking;
 
   const _StaticVoiceColorBars({required this.isSpeaking});
 
   @override
-  
-
-  Widget build(BuildContext context) {
+Widget build(BuildContext context) {
     const darkGray = Color(0xFF475569);
     const brightWhite = Color(0xFFFFFFFF);
     final barColor = isSpeaking ? brightWhite : darkGray;
@@ -1274,6 +1294,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   bool _isTranscribing = false;
   final stt.SpeechToText _speech = stt.SpeechToText();
   final AudioRecorder _audioRecorder = AudioRecorder();
+    Timer? _micAmpTimer;
   String? _activeRecordPath;
   bool _nativeSttAvailable = false;
   String _liveSpokenText = '';
@@ -1354,9 +1375,49 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     _loadMyGeneratedVideos();
   }
 
+  double? _lastAmpDb;
+  int _unchangedAmpTicks = 0;
+
+  void _startMicAmplitudeMonitor() {
+    _stopMicAmplitudeMonitor();
+    _lastAmpDb = null;
+    _unchangedAmpTicks = 0;
+    _micAmpTimer = Timer.periodic(const Duration(milliseconds: 100), (_) async {
+      if (!mounted || !_isRecordingVoice) {
+        _stopMicAmplitudeMonitor();
+        return;
+      }
+      try {
+        final amp = await _audioRecorder.getAmplitude();
+        final currentDb = amp.current;
+        if (_lastAmpDb != null && (currentDb - _lastAmpDb!).abs() < 0.1) {
+          _unchangedAmpTicks++;
+        } else {
+          _unchangedAmpTicks = 0;
+        }
+        _lastAmpDb = currentDb;
+
+        final speakingNow = (currentDb > -26.0) && (_unchangedAmpTicks < 3);
+        if (mounted && _isSpeakingNow != speakingNow) {
+          setState(() => _isSpeakingNow = speakingNow);
+        }
+      } catch (_) {
+        if (mounted && _isSpeakingNow) {
+          setState(() => _isSpeakingNow = false);
+        }
+      }
+    });
+  }
+
+  void _stopMicAmplitudeMonitor() {
+    _micAmpTimer?.cancel();
+    _micAmpTimer = null;
+  }
+
+
   @override
   void dispose() {
-    _stopRecProcessQuietly();
+    _stopMicAmplitudeMonitor();
     _msgFocusNode.dispose();
     _quizChaptersCtrl.dispose();
     _msgController.dispose();
@@ -1366,156 +1427,117 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
   void _stopRecProcessQuietly() {
     try {
-      _recSub?.cancel();
-    } catch (_) {}
-    _recSub = null;
-    try {
-      _recProcess?.kill(ProcessSignal.sigint);
+      _recProcess?.kill(ProcessSignal.sigterm);
     } catch (_) {}
     _recProcess = null;
   }
 
-  Future<String?> _findRecorderBinary() async {
-    if (!Platform.isLinux) return null;
-    for (final bin in ['arecord', 'parecord']) {
-      try {
-        final res = await Process.run('which', [bin]);
-        if (res.exitCode == 0 && res.stdout.toString().trim().isNotEmpty) {
-          return bin;
-        }
-      } catch (_) {}
+  String _polishVoiceTranscript(String rawText, {required bool isArabic}) {
+    var t = rawText.trim();
+    if (t.isEmpty) return '';
+
+    // إزالة وسوم الأصوات المربعة/الدائرية فقط مع الإبقاء على محتوى الكلام
+    t = t.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
+    t = t.replaceAll(RegExp(r'\([^)]*\)'), ' ');
+    t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (t.isEmpty) return '';
+
+    // تجاهل الهلوسات الواضحة فقط عند السكوت التام
+    final lowerTrim = t.toLowerCase().trim();
+    const silentHallucinations = {
+      'thank you.', 'thanks for watching.', 'subscribe', 'bye.',
+      'مشترك', 'شكراً للمشاهدة', 'شكرا للمشاهدة', 'اشتركوا في القناة'
+    };
+    if (silentHallucinations.contains(lowerTrim)) return '';
+
+    if (isArabic) {
+      final replacements = <RegExp, String>{
+        RegExp(r'\bتكتار\b'): 'تقدر',
+        RegExp(r'\bتحكير\b'): 'تحكيلي',
+        RegExp(r'\bفاهن\b'): 'فاهم',
+        RegExp(r'\bالالكترون\b'): 'الإلكتروني',
+        RegExp(r'\bالالكتروني\b'): 'الإلكتروني',
+        RegExp(r'\bدكتور الماده\b'): 'دكتور المادة',
+        RegExp(r'\bشو اسمه\b'): 'شو اسمه',
+      };
+      replacements.forEach((pattern, rep) {
+        t = t.replaceAll(pattern, rep);
+      });
     }
-    return null;
+
+    return t.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
-  void _onAudioChunk(List<int> chunk) {
-    _recordedPcmBytes.addAll(chunk);
-    if (chunk.length < 4 || !_isRecordingVoice) return;
+  Future<String> _runWhisperModel({
+    required String binPath,
+    required String modelPath,
+    required String wavPath,
+    required String promptText,
+    required int threads,
+    required bool isArabic,
+  }) async {
+    final res = await Process.run(
+      binPath,
+      [
+        '-m',
+        modelPath,
+        '-f',
+        wavPath,
+        '-l',
+        'auto',
+        '--prompt',
+        promptText,
+        '-t',
+        '$threads',
+        '--best-of',
+        '1',
+        '--beam-size',
+        '1',
+        '-nt',
+        '--no-timestamps',
+      ],
+    ).timeout(const Duration(seconds: 18));
 
-    double sumSq = 0;
-    int count = 0;
-    for (var i = 0; i + 1 < chunk.length; i += 2) {
-      int sample = chunk[i] | (chunk[i + 1] << 8);
-      if (sample >= 32768) sample -= 65536;
-      final norm = sample / 32768.0;
-      sumSq += norm * norm;
-      count++;
-    }
-    if (count == 0) return;
+    if (res.exitCode != 0) return '';
 
-    final rms = math.sqrt(sumSq / count);
-    final speaking = rms > 0.025;
-    if (speaking != _isSpeakingNow && mounted) {
-      setState(() => _isSpeakingNow = speaking);
-    }
-  }
-
-  void _notifyMic(BuildContext ctx, String msg) {
-    if (!ctx.mounted) return;
-    ScaffoldMessenger.of(ctx).hideCurrentSnackBar();
-    ScaffoldMessenger.of(ctx).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
-    );
-  }
-
-  Future<void> _startMicRecording() async {
-    if (_isRecordingVoice || _isSending || _isTranscribing) return;
-    _recordedPcmBytes.clear();
-    _liveSpokenText = '';
-    _activeRecordPath = null;
-    setState(() {
-      _isSpeakingNow = false;
-      _isRecordingVoice = true;
-    });
-
-    bool sttStarted = false;
-    try {
-      final available = await _speech.initialize(
-        onStatus: (status) {
-          if (!mounted || !_isRecordingVoice) return;
-          if (status == 'listening') {
-            setState(() => _isSpeakingNow = true);
-          } else if (status == 'notListening' || status == 'done') {
-            setState(() => _isSpeakingNow = false);
-          }
-        },
-        onError: (_) {
-          if (mounted) setState(() => _isSpeakingNow = false);
-        },
-      );
-      _nativeSttAvailable = available;
-      if (available) {
-        final locales = await _speech.locales();
-        final wantedPrefix = widget.isArabic ? 'ar' : 'en';
-        String? matchedLocaleId;
-        for (final loc in locales) {
-          if (loc.localeId.toLowerCase().startsWith(wantedPrefix)) {
-            matchedLocaleId = loc.localeId;
-            break;
-          }
-        }
-        await _speech.listen(
-          localeId: matchedLocaleId,
-          listenMode: stt.ListenMode.dictation,
-          partialResults: true,
-          cancelOnError: false,
-          listenFor: const Duration(seconds: 60),
-          pauseFor: const Duration(seconds: 10),
-          onResult: (res) {
-            final words = res.recognizedWords.trim();
-            if (words.isNotEmpty) {
-              _liveSpokenText = words;
-              if (mounted) {
-                setState(() {
-                  _isSpeakingNow = true;
-                  _msgController.text = words;
-                  _msgController.selection = TextSelection.fromPosition(
-                    TextPosition(offset: _msgController.text.length),
-                  );
-                });
-              }
-            }
-          },
-        );
-        sttStarted = true;
+    final rawLines = res.stdout.toString().split('\n');
+    final textLines = <String>[];
+    for (final line in rawLines) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      final lower = trimmed.toLowerCase();
+      if (lower.startsWith('whisper_') ||
+          lower.startsWith('main:') ||
+          lower.startsWith('system_info:') ||
+          lower.startsWith('read_audio_data:')) {
+        continue;
       }
-    } catch (_) {
-      _nativeSttAvailable = false;
-      sttStarted = false;
+      textLines.add(trimmed);
     }
-
-    if (!sttStarted) {
-      try {
-        final hasPerm = await _audioRecorder.hasPermission();
-        if (hasPerm) {
-          final tmpPath = '${Directory.systemTemp.path}/net_ai_mic_${DateTime.now().millisecondsSinceEpoch}.wav';
-          await _audioRecorder.start(
-            const RecordConfig(
-              encoder: AudioEncoder.wav,
-              sampleRate: 16000,
-              numChannels: 1,
-            ),
-            path: tmpPath,
-          );
-          _activeRecordPath = tmpPath;
-          if (mounted) setState(() => _isSpeakingNow = true);
-        }
-      } catch (_) {}
-    }
+    return _polishVoiceTranscript(textLines.join(' '), isArabic: isArabic);
   }
 
   Future<String> _transcribeLocallyWithWhisper(String wavPath) async {
     try {
+      final audioFile = File(wavPath);
+      if (!await audioFile.exists() || await audioFile.length() < 400) {
+        return '';
+      }
+
       final home = Platform.environment['HOME'] ?? '';
-      final candidates = <String>[
+      final cwd = Directory.current.path;
+      final binCandidates = <String>[
+        if (home.isNotEmpty) '$home/Desktop/net.ai project/backend/whisper.cpp/build/bin/whisper-cli',
+        '$cwd/backend/whisper.cpp/build/bin/whisper-cli',
+        '$cwd/../../backend/whisper.cpp/build/bin/whisper-cli',
+        '$cwd/whisper.cpp/build/bin/whisper-cli',
         if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/whisper-cli',
-        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/src/build/bin/whisper-cli',
-        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/main',
         '/usr/local/bin/whisper-cli',
         '/usr/bin/whisper-cli',
       ];
+
       String? binPath;
-      for (final b in candidates) {
+      for (final b in binCandidates) {
         if (b.isNotEmpty && await File(b).exists()) {
           binPath = b;
           break;
@@ -1523,163 +1545,212 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
       if (binPath == null) return '';
 
-      final modelCandidates = <String>[
-        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/ggml-base.bin',
-        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/ggml-small.bin',
-        if (home.isNotEmpty) '$home/.local/share/net_ai/whisper/ggml-tiny.bin',
+      final smallCandidates = <String>[
+        if (home.isNotEmpty) '$home/Desktop/net.ai project/backend/whisper.cpp/models/ggml-small-q5_1.bin',
+        '$cwd/backend/whisper.cpp/models/ggml-small-q5_1.bin',
+        '$cwd/../../backend/whisper.cpp/models/ggml-small-q5_1.bin',
       ];
-      String? modelPath;
-      for (final m in modelCandidates) {
+      final baseCandidates = <String>[
+        if (home.isNotEmpty) '$home/Desktop/net.ai project/backend/whisper.cpp/models/ggml-base-q5_1.bin',
+        '$cwd/backend/whisper.cpp/models/ggml-base-q5_1.bin',
+        '$cwd/../../backend/whisper.cpp/models/ggml-base-q5_1.bin',
+      ];
+
+      String? smallModel;
+      for (final m in smallCandidates) {
         if (m.isNotEmpty && await File(m).exists()) {
-          modelPath = m;
+          smallModel = m;
           break;
         }
       }
-      if (modelPath == null) return '';
 
-      const promptHint = 'شبكات الحاسوب TCP UDP IP DNS routing subnetting packet';
-      final res = await Process.run(
-        binPath,
-        [
-          '-m',
-          modelPath,
-          '-f',
-          wavPath,
-          '-l',
-          'auto',
-          '--prompt',
-          promptHint,
-          '-nt',
-          '--no-timestamps',
-        ],
-      ).timeout(const Duration(seconds: 40));
+      String? baseModel;
+      for (final m in baseCandidates) {
+        if (m.isNotEmpty && await File(m).exists()) {
+          baseModel = m;
+          break;
+        }
+      }
 
-      if (res.exitCode == 0) {
-        var cleaned = res.stdout.toString().trim();
-        cleaned = cleaned.split('\n').map((line) => line.trim()).where((line) => line.isNotEmpty).join(' ');
-        cleaned = cleaned.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
-        cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
-        return cleaned;
+      final primaryModel = smallModel ?? baseModel;
+      if (primaryModel == null) return '';
+
+      final isAr = widget.isArabic;
+      final promptText = isAr
+          ? 'دكتور المادة، البريد الإلكتروني، شبكات الحاسوب، TCP، UDP، IP، DNS، HTTP، router، packet، socket.'
+          : 'Computer Networks NES 312, TCP, UDP, IP, DNS, HTTP, RTT, router, packet, socket, subnet.';
+
+      final cpuCount = Platform.numberOfProcessors;
+      final threads = (cpuCount >= 8 ? 6 : (cpuCount > 1 ? cpuCount - 1 : 2)).clamp(2, 8);
+
+      final firstTry = await _runWhisperModel(
+        binPath: binPath,
+        modelPath: primaryModel,
+        wavPath: wavPath,
+        promptText: promptText,
+        threads: threads,
+        isArabic: isAr,
+      );
+      if (firstTry.isNotEmpty) return firstTry;
+
+      // محاولة فورية بنموذج base إذا رجّع النموذج الأول فارغاً
+      if (baseModel != null && baseModel != primaryModel) {
+        final secondTry = await _runWhisperModel(
+          binPath: binPath,
+          modelPath: baseModel,
+          wavPath: wavPath,
+          promptText: promptText,
+          threads: threads,
+          isArabic: isAr,
+        );
+        if (secondTry.isNotEmpty) return secondTry;
       }
     } catch (_) {}
     return '';
   }
 
+
+  Future<void> _startMicRecording() async {
+    if (_isRecordingVoice || _isSending || _isTranscribing) return;
+    _recordedPcmBytes.clear();
+    _liveSpokenText = '';
+    _activeRecordPath = null;
+    _nativeSttAvailable = false;
+
+    try {
+      final hasPerm = await _audioRecorder.hasPermission();
+      if (!hasPerm) {
+        if (mounted) {
+          _showAlertBox(
+            _t('يرجى السماح بصلاحية المايكروفون أولاً.', 'Please grant microphone permission first.'),
+            isError: true,
+          );
+        }
+        return;
+      }
+
+      final tmpPath =
+          '${Directory.systemTemp.path}/net_ai_mic_${DateTime.now().millisecondsSinceEpoch}.wav';
+      await _audioRecorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.wav,
+          sampleRate: 16000,
+          numChannels: 1,
+        ),
+        path: tmpPath,
+      );
+      _activeRecordPath = tmpPath;
+
+      if (mounted) {
+        setState(() {
+          _isSpeakingNow = false;
+          _isRecordingVoice = true;
+        });
+        _startMicAmplitudeMonitor();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isRecordingVoice = false;
+          _isSpeakingNow = false;
+        });
+        _showAlertBox(
+          _t('تعذر بدء التسجيل: \$e', 'Failed to start recording: \$e'),
+          isError: true,
+        );
+      }
+    }
+  }
+
   Future<String> _stopMicAndTranscribe() async {
-    String spoken = '';
-    if (_nativeSttAvailable) {
-      try {
+    try {
+      if (false) {
         await _speech.stop();
-      } catch (_) {}
-      await Future.delayed(const Duration(milliseconds: 220));
-      spoken = _liveSpokenText.trim();
+      }
+    } catch (_) {}
+    if (_liveSpokenText.trim().isNotEmpty) {
+      final captured = _liveSpokenText.trim();
       _liveSpokenText = '';
+      return _polishVoiceTranscript(captured, isArabic: widget.isArabic);
     }
 
     String? recPath = _activeRecordPath;
     _activeRecordPath = null;
+    _liveSpokenText = '';
+    _nativeSttAvailable = false;
+
     try {
       if (await _audioRecorder.isRecording()) {
         final stoppedPath = await _audioRecorder.stop();
-        if (stoppedPath != null && stoppedPath.isNotEmpty) {
-          recPath = stoppedPath;
+        if (stoppedPath != null && stoppedPath.trim().isNotEmpty) {
+          recPath = stoppedPath.trim();
         }
       }
     } catch (_) {}
 
-    _stopRecProcessQuietly();
-    final pcmCopy = List<int>.from(_recordedPcmBytes);
     _recordedPcmBytes.clear();
 
+    _stopMicAmplitudeMonitor();
     if (mounted) {
       setState(() {
         _isRecordingVoice = false;
         _isSpeakingNow = false;
-        _liveSpokenText = '';
-        _isTranscribing = spoken.isEmpty && (recPath != null || pcmCopy.length > 800);
       });
     }
 
-    if (spoken.isNotEmpty) {
-      if (mounted) setState(() => _isTranscribing = false);
-      if (recPath != null) {
-        try {
-          final f = File(recPath);
-          if (await f.exists()) await f.delete();
-        } catch (_) {}
+    if (recPath == null || recPath.isEmpty) {
+      if (mounted) {
+        _showAlertBox(
+          _t('لم يتم حفظ ملف تسجيل صوتي.', 'No recorded audio file was saved.'),
+          isError: true,
+        );
       }
-      return spoken;
+      return '';
     }
 
     try {
-      List<int>? wavBytes;
-      if (recPath != null) {
-        final f = File(recPath);
-        if (await f.exists()) {
-          final bytes = await f.readAsBytes();
+      final f = File(recPath);
+      if (await f.exists()) {
+        final len = await f.length();
+        if (len > 1024) {
+          if (mounted) setState(() => _isTranscribing = true);
+          final text = await _transcribeLocallyWithWhisper(recPath).timeout(
+            const Duration(seconds: 30),
+            onTimeout: () => '',
+          );
+          if (mounted) setState(() => _isTranscribing = false);
           try {
             await f.delete();
           } catch (_) {}
-          if (bytes.length > 1200) {
-            wavBytes = bytes;
+          if (text.trim().isEmpty && mounted) {
+            _showAlertBox(
+              _t('لم يتم التقاط كلام واضح، جرّب التحدث بوضوح لثانيتين.', 'No clear speech detected, try speaking clearly for a couple seconds.'),
+              isError: true,
+            );
           }
+          return text.trim();
+        } else if (mounted) {
+          _showAlertBox(
+            _t('التسجيل قصير جدًا أو فارغ.', 'Recording is too short or empty.'),
+            isError: true,
+          );
         }
-      }
-      if (wavBytes == null && pcmCopy.length > 800) {
-        wavBytes = _buildWavBytes(pcmCopy, sampleRate: 16000, channels: 1);
-      }
-
-      if (wavBytes != null && wavBytes.isNotEmpty) {
-        final tempWav = File('${Directory.systemTemp.path}/net_ai_wh_${DateTime.now().millisecondsSinceEpoch}.wav');
-        String localText = '';
         try {
-          await tempWav.writeAsBytes(wavBytes, flush: true);
-          localText = await _transcribeLocallyWithWhisper(tempWav.path);
-        } catch (_) {} finally {
-          try {
-            if (await tempWav.exists()) await tempWav.delete();
-          } catch (_) {}
-        }
-        if (localText.isNotEmpty) {
-          if (mounted) setState(() => _isTranscribing = false);
-          return localText;
-        }
-
-        final resp = await http
-            .post(
-              Uri.parse('${widget.backendUrl}/transcribe'),
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'audio_base64': base64Encode(wavBytes),
-                'mime_type': 'audio/wav',
-                'lang': widget.isArabic ? 'ar' : 'en',
-              }),
-            )
-            .timeout(const Duration(seconds: 45));
-
-        if (resp.statusCode == 200) {
-          final data = jsonDecode(resp.body);
-          final txt = (data is Map ? (data['text'] ?? '') : '').toString().trim();
-          if (txt.isNotEmpty) return txt;
-        }
+          await f.delete();
+        } catch (_) {}
       }
-    } catch (_) {
-    } finally {
-      if (mounted) setState(() => _isTranscribing = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isTranscribing = false);
+        _showAlertBox(
+          _t('خطأ أثناء معالجة الصوت: \$e', 'Audio processing error: \$e'),
+          isError: true,
+        );
+      }
     }
 
-    if (mounted && context.mounted) {
-      _notifyMic(
-        context,
-        _t(
-          'لم يتم التقاط صوت واضح؛ تأكد من المايك وأعد المحاولة.',
-          '',
-        ),
-      );
-    }
     return '';
   }
-
   Future<void> _toggleMicRecording() async {
     if (_isSending || _isTranscribing) return;
     if (!_isRecordingVoice) {
@@ -1797,7 +1868,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     try {
       final resp = await http
           .get(Uri.parse('${widget.backendUrl}/health'))
-          .timeout(const Duration(seconds: 45));
+          .timeout(const Duration(seconds: 15));
       if (!mounted) return;
       setState(() => _isConnected = resp.statusCode == 200);
     } catch (_) {
@@ -2016,7 +2087,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 45));
+          .timeout(const Duration(seconds: 15));
 
       if (!mounted) return;
       if (resp.statusCode == 200) {
@@ -2291,7 +2362,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       final scriptPath = '${Directory.current.path}/setup_deps.sh';
       if (await File(scriptPath).exists()) {
-        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 45));
+        await Process.run('bash', [scriptPath]).timeout(const Duration(seconds: 15));
       }
     } catch (e) {
       debugPrint('Auto dependency setup skipped/error: $e');
@@ -2874,106 +2945,27 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     setState(() {
       _isGeneratingVideo = true;
       _videoStatusMessage = _t(
-        'جاري إعداد السكربت والصوت وتوليد الفيديو من سلايدات المادة...',
-        'Generating script, voiceover, and MP4 video from course slides...',
+        'جاري التحقق من توفر فيديو جاهز للتحميل...',
+        'Checking if a pre-built video is available to download...',
       );
     });
 
     try {
-      final resp = await http
-          .post(
-            Uri.parse('$kVideoWorkerUrl/video/jobs'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'topic': cleanTopic,
-              'lang': widget.isArabic ? 'ar' : 'en',
-            }),
-          )
-          .timeout(const Duration(seconds: 120));
-      if (resp.statusCode != 200) {
-        throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
-      }
-      Map<String, dynamic> data =
-          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-
-      String status = (data['status'] ?? '').toString().toLowerCase().trim();
-      final jobId = (data['job_id'] ?? '').toString().trim();
-
-      if ((status == 'queued' || status == 'processing') && jobId.isNotEmpty) {
-        final deadline = DateTime.now().add(const Duration(minutes: 8));
-        while (DateTime.now().isBefore(deadline)) {
-          if (!mounted) return;
-          setState(() {
-            _videoStatusMessage = _t(
-              status == 'queued'
-                  ? 'الفيديو في طابور التوليد، يرجى الانتظار قليلاً...'
-                  : 'جاري توليد الشرائح والصوت وتجميع الفيديو...',
-              status == 'queued'
-                  ? 'Video is queued for generation, please wait...'
-                  : 'Generating slides, voiceover, and assembling video...',
-            );
-          });
-          await Future.delayed(const Duration(seconds: 4));
-          try {
-            final stResp = await http
-                .get(Uri.parse('$kDefaultBackendUrl/video/jobs/$jobId'))
-                .timeout(const Duration(seconds: 60));
-            if (stResp.statusCode == 200) {
-            data = jsonDecode(utf8.decode(stResp.bodyBytes)) as Map<String, dynamic>;
-            status = (data['status'] ?? '').toString().toLowerCase().trim();
-            if (status == 'completed' || status == 'failed') {
-              break;
-            }
-          }
-          } on TimeoutException {
-            // الخادم قد يأخذ وقتاً أطول في الاستجابة؛ نواصل المتابعة ضمن المهلة الكلية
-          }
-        }
-      }
-
-      if (status == 'failed') {
-        throw Exception((data['error'] ?? 'Video worker failed').toString());
-      }
-      if (status != 'completed' && status.isNotEmpty) {
-        throw Exception(_t(
-          'انتهت مهلة الانتظار قبل اكتمال الفيديو (الحالة الحالية: \$status). حاول مرة أخرى.',
-          'Timed out waiting for video completion (current status: \$status). Please retry.',
-        ));
-      }
-      if (status != 'completed' && status.isNotEmpty) {
-        throw Exception(_t(
-          'انتهت مهلة الانتظار قبل اكتمال الفيديو (الحالة الحالية: \$status). حاول مرة أخرى.',
-          'Timed out waiting for video completion (current status: \$status). Please retry.',
-        ));
-      }
-
-      final rawUrl = (data['video_url'] ?? data['download_url'] ?? data['url_path'] ?? '')
-          .toString()
-          .trim();
-      final fullUrl = rawUrl.isEmpty
-          ? ''
-          : (rawUrl.startsWith('http')
-              ? rawUrl
-              : '$kDefaultBackendUrl/${rawUrl.replaceFirst(RegExp(r'^/+'), '')}');
-      if (fullUrl.isEmpty) {
-        throw Exception('Video URL is not ready yet.');
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _videoStatusMessage = _t(
-          'اكتمل التوليد، جاري تحميل ملف الفيديو وتجهيزه للتشغيل...',
-          'Generation complete, downloading video file...',
-        );
-      });
-
-      final vidId = (data['job_id'] ?? data['id'] ?? DateTime.now().microsecondsSinceEpoch.toString())
-          .toString();
       final dlResp = await http
-          .get(Uri.parse(fullUrl))
-          .timeout(const Duration(seconds: 90));
+          .get(
+            Uri.parse(
+              '$kDefaultBackendUrl/video/download?topic=${Uri.encodeComponent(cleanTopic)}',
+            ),
+          )
+          .timeout(const Duration(seconds: 30));
+
       if (dlResp.statusCode != 200 || dlResp.bodyBytes.isEmpty) {
-        throw Exception('Failed to download completed video file.');
+        throw Exception(
+          _t(
+            'توليد الفيديو المباشر متوقف حاليًا ولا يوجد فيديو جاهز للتحميل لهذا الموضوع. يُفضّل حذف الفيديوهات القديمة من فترة لأخرى لتوفير المساحة.',
+            'Live video generation is currently disabled and no ready video is available for this topic. Consider deleting old videos periodically to save space.',
+          ),
+        );
       }
 
       final homeDir = Platform.environment['HOME'] ?? Directory.systemTemp.path;
@@ -2981,36 +2973,37 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       if (!await localDir.exists()) {
         await localDir.create(recursive: true);
       }
-      final safeName = vidId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final safeTopic = cleanTopic.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_');
-      final localFile = File('${localDir.path}/${safeName}_$safeTopic.mp4');
-      await localFile.writeAsBytes(dlResp.bodyBytes, flush: true);
-      if (!await localFile.exists() || await localFile.length() <= 0) {
-        throw Exception('Downloaded video file is empty.');
-      }
-
-      final entry = <String, String>{
-        'id': vidId,
-        'topic': (data['topic'] ?? cleanTopic).toString(),
-        'url': fullUrl,
-        'local_path': localFile.path,
-        'created_at': DateTime.now().toIso8601String(),
-      };
-
+      final vidId = DateTime.now().millisecondsSinceEpoch.toString();
+      final localFile = File('${localDir.path}/${vidId}_$safeTopic.mp4');
+      await localFile.writeAsBytes(dlResp.bodyBytes);
       if (!mounted) return;
+      final vidEntry = <String, String>{
+        'id': vidId,
+        'title': cleanTopic,
+        'topic': cleanTopic,
+        'path': localFile.path,
+        'local_path': localFile.path,
+        'downloaded_at': DateTime.now().toIso8601String(),
+      };
       setState(() {
-        _myGeneratedVideos.insert(0, entry);
+        _myGeneratedVideos.removeWhere(
+          (item) => (item['topic'] ?? item['title'] ?? '').toString().toLowerCase() == cleanTopic.toLowerCase(),
+        );
+        _myGeneratedVideos.insert(0, vidEntry);
         _selectedMyVideoKey = vidId;
-        _isGeneratingVideo = false;
         _showMyVideosView = true;
         _showQuizView = false;
         _showVideosView = false;
+        _isGeneratingVideo = false;
         _videoStatusMessage = _t(
-          'تم تحميل الفيديو بالكامل وأصبح جاهزاً للتشغيل في "فيديوهاتي".',
-          'Video downloaded completely and ready to play in "My Videos".',
+          'تم تحميل الفيديو محليًا بنجاح. يُفضّل حذف الفيديوهات القديمة من فترة لأخرى لتوفير المساحة.',
+          'Video downloaded locally. Consider deleting old videos periodically to save storage space.',
         );
       });
-      await _saveMyGeneratedVideos();
+      try {
+        await _saveMyGeneratedVideos();
+      } catch (_) {}
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -3458,7 +3451,7 @@ void _playSoftAlertChime() {
               'history': [],
             }),
           )
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 6));
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body);
         final out = (data is Map ? (data['reply'] ?? data['response'] ?? data['answer'] ?? '') : '').toString().trim();
@@ -4770,7 +4763,7 @@ Card(
                                   child: Text(
                                     _t(
                                       'أهلاً بك في net.AI — ابدأ سؤالاً جديداً في مادة شبكات الحاسوب.',
-                                      'Welcome to net.AI — start a new question in Computer Networks.',
+                                      _t('مرحبًا بك، بماذا تريد أن نبدأ اليوم؟', 'Welcome! What would you like to start with today?'),
                                     ),
                                     textDirection: widget.isArabic
                                         ? TextDirection.rtl

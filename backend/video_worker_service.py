@@ -997,7 +997,11 @@ def _extract_image_parts(req: Any) -> list[dict[str, str]]:
 
 def _ordered_chat_gemini_keys() -> list[str]:
     ordered: list[str] = []
-    for name in ("Google_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "Google_API_KEY2", "GOOGLE_API_KEY2", "GEMINI_API_KEY2"):
+    for name in (
+        "Google_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY",
+        "Google_API_KEY2", "GOOGLE_API_KEY2", "GEMINI_API_KEY2",
+        "Google_API_KEY3", "GOOGLE_API_KEY3", "GEMINI_API_KEY3",
+    ):
         v = str(os.environ.get(name) or "").strip().strip('"').strip("'")
         if v and v not in ordered:
             ordered.append(v)
@@ -1015,6 +1019,19 @@ def _ordered_chat_gemini_keys() -> list[str]:
 def _ordered_quiz_gemini_keys() -> list[str]:
     ordered: list[str] = []
     for name in ("Google_API_KEY2", "GOOGLE_API_KEY2", "GEMINI_API_KEY2", "Google_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        v = str(os.environ.get(name) or "").strip().strip('"').strip("'")
+        if v and v not in ordered:
+            ordered.append(v)
+    return ordered
+
+
+def _ordered_voice_gemini_keys() -> list[str]:
+    ordered: list[str] = []
+    for name in (
+        "Google_API_KEY3", "GOOGLE_API_KEY3", "GEMINI_API_KEY3",
+        "Google_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY",
+        "Google_API_KEY2", "GOOGLE_API_KEY2", "GEMINI_API_KEY2",
+    ):
         v = str(os.environ.get(name) or "").strip().strip('"').strip("'")
         if v and v not in ordered:
             ordered.append(v)
@@ -1467,17 +1484,24 @@ def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
 @app.post("/transcribe")
 async def transcribe_audio_endpoint(payload: dict[str, Any] = _Body(default={})) -> dict[str, Any]:
     import base64 as _b64
-    import tempfile as _tmp
-    import subprocess as _sp
+    import json as _json
+    import urllib.request as _ur
 
     data = payload if isinstance(payload, dict) else {}
     b64_str = str(data.get("audio_base64") or "").strip()
-    lang = str(data.get("lang") or "en").strip().lower()
+    lang = str(data.get("lang") or "ar").strip().lower()
+    mime_type = str(data.get("mime_type") or "audio/wav").strip() or "audio/wav"
+
     if not b64_str:
         return {"text": "", "error": "empty audio_base64"}
 
     if "," in b64_str and b64_str.lower().startswith("data:"):
-        b64_str = b64_str.split(",", 1)[1].strip()
+        header_part, b64_str = b64_str.split(",", 1)
+        b64_str = b64_str.strip()
+        if ";base64" in header_part and ":" in header_part:
+            parsed_mime = header_part.split(":", 1)[1].split(";", 1)[0].strip()
+            if parsed_mime:
+                mime_type = parsed_mime
 
     try:
         audio_bytes = _b64.b64decode(b64_str, validate=False)
@@ -1487,39 +1511,66 @@ async def transcribe_audio_endpoint(payload: dict[str, Any] = _Body(default={}))
     if len(audio_bytes) < 200:
         return {"text": ""}
 
-    with _tmp.NamedTemporaryFile(suffix=".wav", delete=True) as tmp_wav:
-        tmp_wav.write(audio_bytes)
-        tmp_wav.flush()
+    encoded_audio = _b64.b64encode(audio_bytes).decode("ascii")
+    is_ar = lang.startswith("ar")
+    lang_hint = (
+        "Transcribe the spoken audio accurately in Arabic (preserving any English technical terms like TCP, UDP, IP, DNS, HTTP, router, packet, email as spoken). "
+        "Do NOT translate into another language and do NOT add commentary or filler."
+        if is_ar
+        else "Transcribe the spoken audio accurately in English (preserving any Arabic words or technical terms if spoken). "
+        "Do NOT translate and do NOT add commentary or filler."
+    )
 
-        # Try local whisper CLI if installed
-        try:
-            res = _sp.run(
-                ["whisper", tmp_wav.name, "--model", "base", "--output_format", "txt", "--output_dir", "/tmp"],
-                capture_output=True,
-                text=True,
-                timeout=40,
-            )
-            txt_path = Path("/tmp") / (Path(tmp_wav.name).stem + ".txt")
-            if res.returncode == 0 and txt_path.exists():
-                out_txt = txt_path.read_text(encoding="utf-8", errors="ignore").strip()
-                txt_path.unlink(missing_ok=True)
-                if out_txt:
-                    return {"text": out_txt}
-        except Exception:
-            pass
+    keys = _ordered_voice_gemini_keys()
+    if not keys:
+        return {"text": "", "error": "No Gemini API key configured for voice transcription"}
 
-        # Fallback: try SpeechRecognition / google if available
-        try:
-            import speech_recognition as _sr  # type: ignore
-            rec = _sr.Recognizer()
-            with _sr.AudioFile(tmp_wav.name) as src:
-                rec_audio = rec.record(src)
-            locale = "ar-JO" if lang.startswith("ar") else "en-US"
-            text_out = rec.recognize_google(rec_audio, language=locale)
-            return {"text": str(text_out or "").strip()}
-        except Exception as exc:
-            return {"text": "", "error": f"No STT engine available on backend: {exc}"}
+    models = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash")
+    for api_key in keys:
+        for model_name in models:
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+                req_body = _json.dumps({
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {"text": lang_hint},
+                                {"inlineData": {"mimeType": mime_type, "data": encoded_audio}},
+                            ],
+                        }
+                    ],
+                    "generationConfig": {
+                        "temperature": 0.1,
+                        "maxOutputTokens": 512,
+                    },
+                }).encode("utf-8")
 
+                req = _ur.Request(
+                    url,
+                    data=req_body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with _ur.urlopen(req, timeout=12) as resp:
+                    body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    cands = body.get("candidates") or []
+                    if cands:
+                        parts = ((cands[0].get("content") or {}).get("parts") or [])
+                        transcript = " ".join(
+                            str(p.get("text") or "").strip()
+                            for p in parts
+                            if isinstance(p, dict) and str(p.get("text") or "").strip()
+                        ).strip()
+                        if transcript:
+                            # إزالة أي علامات اقتباس محيطة إن وجدت
+                            if len(transcript) >= 2 and transcript[0] == transcript[-1] and transcript[0] in ('"', "'"):
+                                transcript = transcript[1:-1].strip()
+                            return {"text": transcript, "provider": "gemini", "model": model_name}
+            except Exception:
+                continue
+
+    return {"text": "", "error": "Voice transcription failed across configured Gemini keys"}
 
 @app.post("/quiz")
 @app.post("/generate-quiz")
@@ -1615,20 +1666,169 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
             for q in chosen
         ]
 
+        target_chapters = chapters_list if chapters_list else [1, 2, 3, 4, 5, 6]
+
+        # تجميع عينات لكل فصل مطلوب لضمان تغطية شباتر مثل 5 و6 عند طلب كل الشباتر أو فصول محددة
+        per_ch_items: list[dict[str, Any]] = []
+        for ch in target_chapters:
+            ch_sample = select_bank_sample(count=max(20, (count // max(1, len(target_chapters))) * 3), chapters=[ch])
+            for q in ch_sample:
+                if isinstance(q, dict) and str(q.get("question") or "").strip():
+                    q_copy = dict(q)
+                    q_copy["chapter"] = ch
+                    per_ch_items.append(q_copy)
+
+        full_bank = select_bank_sample(count=250, chapters=chapters_list)
+        source_candidates: list[dict[str, Any]] = []
+        seen_seed: set[str] = set()
+
+        for q in (per_ch_items + (pool_sorted if pool_sorted else []) + full_bank):
+            if not isinstance(q, dict):
+                continue
+            q_txt = str(q.get("question") or "").strip()
+            if not q_txt:
+                continue
+            key = q_txt.lower()
+            if key not in seen_seed:
+                seen_seed.add(key)
+                source_candidates.append(dict(q))
+
+        if not source_candidates:
+            source_candidates = [
+                {
+                    "chapter": target_chapters[0],
+                    "type": "mcq" if q_type_raw != "solve" else "solve",
+                    "question": "In NES 312 Computer Networks, how does packet delay behave when link utilization approaches 1?",
+                    "options": ["Increases sharply due to queueing", "Drops to zero", "Remains constant regardless of traffic", "Eliminates propagation delay"],
+                    "answer": "Increases sharply due to queueing",
+                    "explanation": "As traffic intensity approaches 1, queueing delay grows significantly.",
+                }
+            ]
+
+        def _normalize_q(raw_item: dict[str, Any], q_idx: int, forced_chapter: int | None = None) -> dict[str, Any]:
+            if forced_chapter is not None:
+                ch_int = forced_chapter
+            else:
+                ch_raw = raw_item.get("chapter", target_chapters[(q_idx - 1) % len(target_chapters)])
+                try:
+                    ch_m = re.findall(r"\d+", str(ch_raw))
+                    ch_int = int(ch_m[0]) if ch_m else target_chapters[(q_idx - 1) % len(target_chapters)]
+                    if chapters_list and ch_int not in chapters_list:
+                        ch_int = target_chapters[(q_idx - 1) % len(target_chapters)]
+                    elif not (1 <= ch_int <= 6):
+                        ch_int = target_chapters[(q_idx - 1) % len(target_chapters)]
+                except Exception:
+                    ch_int = target_chapters[(q_idx - 1) % len(target_chapters)]
+
+            qt = str(raw_item.get("type") or ("mcq" if raw_item.get("options") else "solve")).strip().lower()
+            if q_type_raw in ("mcq", "solve"):
+                qt = q_type_raw
+            elif q_type_raw == "mixed":
+                qt = "solve" if (q_idx % 3 == 0) else "mcq"
+            elif qt not in ("mcq", "solve"):
+                qt = "mcq"
+
+            q_text = str(raw_item.get("question") or "").strip()
+            opts_raw = raw_item.get("options") if isinstance(raw_item.get("options"), list) else []
+            opts = [str(o).strip() for o in opts_raw if str(o).strip()]
+            ans_text = str(raw_item.get("answer") or "").strip()
+            exp_text = str(raw_item.get("explanation") or "").strip()
+
+            if qt == "mcq":
+                if len(opts) < 4:
+                    base_opts = opts[:]
+                    fallback_opts = [
+                        ans_text or "Queueing delay increases nonlinearly",
+                        "Transmission delay is always zero",
+                        "Propagation delay depends only on packet size",
+                        "TCP congestion window never decreases on loss",
+                    ]
+                    for fo in fallback_opts:
+                        if fo and fo not in base_opts:
+                            base_opts.append(fo)
+                        if len(base_opts) == 4:
+                            break
+                    opts = base_opts[:4]
+                if not ans_text or ans_text not in opts:
+                    ans_text = opts[0]
+            else:
+                opts = []
+                if not ans_text:
+                    ans_text = "Compute step-by-step using the relevant NES 312 protocol/delay relation."
+
+            if not exp_text:
+                exp_text = f"Derived from NES 312 Chapter {ch_int} principles ({qt.upper()})."
+
+            return {
+                "id": q_idx,
+                "chapter": ch_int,
+                "type": qt,
+                "difficulty": diff_raw,
+                "question": q_text,
+                "options": opts,
+                "answer": ans_text,
+                "explanation": exp_text,
+            }
+
+        def _synthesize_harder_variants(seed_items: list[dict[str, Any]], needed: int, start_id: int = 1) -> list[dict[str, Any]]:
+            adjusted_seeds = _light_fallback_adjust(seed_items, difficulty=diff_raw)
+            out: list[dict[str, Any]] = []
+            seen_q: set[str] = set()
+            variant_prefixes_hard = [
+                "Challenging Case (Same/Harder Level): ",
+                "Edge-Case Analysis (Same/Harder Level): ",
+                "Multi-Factor Evaluation (Same/Harder Level): ",
+                "Bottleneck & Trade-off Check (Same/Harder Level): ",
+            ]
+            variant_prefixes_std = [
+                "Variant (Same or Harder Level): ",
+                "Applied Check (Same or Harder Level): ",
+                "Protocol Scenario (Same or Harder Level): ",
+            ]
+            prefixes = variant_prefixes_hard if diff_raw == "hard" else variant_prefixes_std
+
+            round_num = 0
+            while len(out) < needed:
+                for idx_c, ch_target in enumerate(target_chapters):
+                    if len(out) >= needed:
+                        break
+                    ch_pool = [q for q in adjusted_seeds if int(q.get("chapter") or 0) == ch_target]
+                    pool_use = ch_pool if ch_pool else adjusted_seeds
+                    base_q = pool_use[(round_num + idx_c) % len(pool_use)]
+                    base_text = str(base_q.get("question") or "").strip()
+                    if not base_text:
+                        continue
+                    if round_num == 0 and len(out) < len(adjusted_seeds):
+                        cand_text = base_text
+                    else:
+                        pfx = prefixes[(round_num + idx_c) % len(prefixes)]
+                        cand_text = f"{pfx}{base_text} [Ch.{ch_target} #{round_num + 1}]"
+                    norm_key = cand_text.lower()
+                    if norm_key in seen_q:
+                        cand_text = f"{cand_text} (Set {len(out) + 1})"
+                        norm_key = cand_text.lower()
+                    seen_q.add(norm_key)
+                    cloned = dict(base_q)
+                    cloned["question"] = cand_text
+                    out.append(_normalize_q(cloned, start_id + len(out), forced_chapter=ch_target))
+                round_num += 1
+                if round_num > 30:
+                    break
+            return out[:needed]
+
         prompt = (
-            f"Adapt these NES 312 Computer Networks questions into EXACTLY {count} questions.\n"
-            f"Allowed chapters: {chapters_list or [1, 2, 3, 4, 5, 6]} (strictly stay in these chapters).\n"
-            f"Difficulty rule ({diff_raw}): "
-            f"easy=direct and simple; medium=standard NES 312 level; hard=STRICTLY HARD exam/challenging level: multi-step derivations, exact formulas, edge cases, bottlenecks, trade-offs, and non-trivial reasoning (never superficial definitions).\n"
-            f"Type rule ({q_type_raw}): "
-            f"mcq=4 options only; solve=calculation/problem-solving with empty options []; mixed=mix mcq and solve.\n"
-            f"Return ONLY a JSON array of objects with keys: chapter, type, question, options, answer, explanation.\n"
-            f"Items: {_json.dumps(compact, ensure_ascii=False)}"
+            f"Using the provided NES 312 Computer Networks bank questions as reference, create EXACTLY {count} distinct questions.\n"
+            f"Difficulty rule ({diff_raw}): Keep difficulty AT LEAST equal to or HARDER than the reference questions (never easier/shallower). "
+            f"If difficulty is 'hard', make them challenging exam questions with multi-step reasoning, formulas, edge cases, and bottlenecks.\n"
+            f"Allowed chapters: {target_chapters}. Distribute questions across ALL allowed chapters evenly (including chapters 5 and 6 whenever present).\n"
+            f"Type rule ({q_type_raw}): mcq=4 options; solve=calculation/problem-solving with options []; mixed=mix mcq and solve.\n"
+            f"Return ONLY a valid JSON array of EXACTLY {count} objects with keys: chapter, type, question, options, answer, explanation.\n"
+            f"Reference items: {_json.dumps(compact, ensure_ascii=False)}"
         )
 
         generated: list[dict[str, Any]] = []
         for g_key in _ordered_quiz_gemini_keys():
-            if generated:
+            if len(generated) >= count:
                 break
             for m_name in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite"):
                 try:
@@ -1637,12 +1837,12 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                         url,
                         data=_json.dumps({
                             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                            "generationConfig": {"temperature": 0.5, "maxOutputTokens": 2200},
+                            "generationConfig": {"temperature": 0.55, "maxOutputTokens": max(2400, count * 140)},
                         }).encode("utf-8"),
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with _ur.urlopen(req_obj, timeout=6) as resp:
+                    with _ur.urlopen(req_obj, timeout=8) as resp:
                         body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                         cands = body.get("candidates") or []
                         if cands:
@@ -1650,73 +1850,39 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                             txt = "\n".join([str(p.get("text") or "") for p in parts if isinstance(p, dict)]).strip()
                             parsed = _extract_quiz_questions_robust(txt)
                             if parsed:
-                                generated = parsed
-                                break
+                                generated = [p for p in parsed if isinstance(p, dict) and str(p.get("question") or "").strip()]
+                                if len(generated) >= count:
+                                    break
                 except Exception:
                     continue
 
-        if generated:
-            out_q: list[dict[str, Any]] = []
-            for idx, item in enumerate(generated[:count], start=1):
-                if not isinstance(item, dict) or not str(item.get("question") or "").strip():
-                    continue
-                ch_val = item.get("chapter", chapters_list[0] if chapters_list else 1)
-                try:
-                    ch_int = int(re.findall(r"\d+", str(ch_val))[0])
-                    if chapters_list and ch_int not in chapters_list:
-                        ch_int = chosen[(idx - 1) % len(chosen)].get("chapter", chapters_list[0]) if chosen else chapters_list[0]
-                    elif not (1 <= ch_int <= 6):
-                        ch_int = chapters_list[0] if chapters_list else 1
-                except Exception:
-                    ch_int = chapters_list[0] if chapters_list else 1
+        out_q: list[dict[str, Any]] = []
+        for i, item in enumerate(generated[:count], start=1):
+            forced_ch = target_chapters[(i - 1) % len(target_chapters)]
+            out_q.append(_normalize_q(item, i, forced_chapter=forced_ch))
 
-                qt = str(item.get("type") or ("mcq" if item.get("options") else "solve")).strip().lower()
-                if q_type_raw in ("mcq", "solve"):
-                    qt = q_type_raw
-                elif qt not in ("mcq", "solve"):
-                    qt = "mcq"
+        if len(out_q) < count:
+            missing = count - len(out_q)
+            extra_items = _synthesize_harder_variants(source_candidates, missing, start_id=len(out_q) + 1)
+            for ex in extra_items:
+                if len(out_q) >= count:
+                    break
+                forced_ch = target_chapters[len(out_q) % len(target_chapters)]
+                out_q.append(_normalize_q(ex, len(out_q) + 1, forced_chapter=forced_ch))
 
-                opts = item.get("options") if isinstance(item.get("options"), list) else []
-                if qt == "mcq" and len(opts) < 2:
-                    opts = ["Option A", "Option B", "Option C", "Option D"]
-                elif qt == "solve":
-                    opts = []
+        out_q = out_q[:count]
+        for idx, q_obj in enumerate(out_q, start=1):
+            q_obj["id"] = idx
+            q_obj["difficulty"] = diff_raw
 
-                out_q.append({
-                    "id": idx,
-                    "chapter": ch_int,
-                    "type": qt,
-                    "difficulty": diff_raw,
-                    "question": str(item.get("question")).strip(),
-                    "options": [str(o) for o in opts],
-                    "answer": str(item.get("answer") or "").strip(),
-                    "explanation": str(item.get("explanation") or "").strip(),
-                })
-            if out_q:
-                return {
-                    "ok": True,
-                    "source": "nes312_bank_adapted",
-                    "difficulty": diff_raw,
-                    "question_type": q_type_raw,
-                    "count": len(out_q),
-                    "questions": out_q,
-                    "quiz": out_q,
-                }
-
-        fb = _light_fallback_adjust(chosen[:count], difficulty=diff_raw)
-        for idx, it in enumerate(fb, start=1):
-            it["id"] = idx
-            it["difficulty"] = diff_raw
-            if chapters_list and int(it.get("chapter") or 0) not in chapters_list:
-                it["chapter"] = chapters_list[0]
         return {
             "ok": True,
-            "source": "quiz_bank_cache_fast",
+            "source": "nes312_bank_same_or_harder_exact",
             "difficulty": diff_raw,
             "question_type": q_type_raw,
-            "count": len(fb),
-            "questions": fb,
-            "quiz": fb,
+            "count": len(out_q),
+            "questions": out_q,
+            "quiz": out_q,
         }
     except Exception as exc:
         return {"ok": False, "source": "quiz_error", "detail": str(exc), "questions": [], "quiz": []}
