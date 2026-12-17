@@ -18,194 +18,251 @@ from pydantic import BaseModel, Field
 
 router = APIRouter()
 
-from common_keys import _ordered_quiz_gemini_keys
 
-_NES312_CHAPTER_TOPICS: dict[int, str] = {
-    1: "Chapter 1 - Computer Networks & Internet: network edge/core, circuit vs packet switching, delay (transmission/propagation/queuing/processing), throughput, protocol layers & encapsulation.",
-    2: "Chapter 2 - Application Layer: HTTP/1.1/2/3, persistent vs non-persistent connections, DNS hierarchy/iterative vs recursive queries/records, socket programming.",
-    3: "Chapter 3 - Transport Layer: multiplexing/demultiplexing, UDP checksum/header, TCP reliability, Seq/Ack numbers, RTT & timeout estimation, flow control, congestion control (AIMD/slow start/fast recovery).",
-    4: "Chapter 4 - Network Layer (Data Plane): IPv4 header/fragmentation, CIDR/subnetting/VLSM, longest-prefix matching forwarding table, IPv6 addressing/transition, NAT.",
-    5: "Chapter 5 - Network Layer (Control Plane & Routing): Link-State (Dijkstra/OSPF), Distance-Vector (Bellman-Ford/RIP/count-to-infinity), intra-AS vs inter-AS routing (BGP), SDN control/data plane.",
-    6: "Chapter 6 - Link Layer & LANs: error detection/CRC, multiple access (ALOHA/CSMA/CD/CSMA/CA/TDMA/FDMA), ARP, Ethernet frames, switches vs routers, VLANs.",
-}
-
-
-def _build_nes312_chapter_slots(count: int, chapters_pool: list[int]) -> list[int]:
-    pool = chapters_pool if chapters_pool else [1, 2, 3, 4, 5, 6]
-    rng = random.Random()
-    shuffled = list(pool)
-    rng.shuffle(shuffled)
-
-    if count == 5 and len(shuffled) >= 5:
-        slots = list(shuffled[:5])
-        rng.shuffle(slots)
-        return slots
-
-    if count == 10:
-        # 1 from each of the 6 chapters + 4 distributed across chapters
-        slots = list(shuffled[:6])
-        while len(slots) < 10:
-            slots.append(rng.choice(shuffled))
-        rng.shuffle(slots)
-        return slots[:10]
-
-    if count == 20:
-        # 2 from each of the 6 chapters + 8 distributed across chapters
-        slots = []
-        for ch in shuffled[:6]:
-            slots.extend([ch, ch])
-        while len(slots) < 20:
-            slots.append(rng.choice(shuffled))
-        rng.shuffle(slots)
-        return slots[:20]
-
-    if count == 30:
-        # 5 from each of the 6 chapters = 30
-        slots = []
-        for ch in shuffled[:6]:
-            slots.extend([ch] * 5)
-        rng.shuffle(slots)
-        return slots[:30]
-
-    slots = []
-    for ch in shuffled:
-        if len(slots) < count:
-            slots.append(ch)
-    while len(slots) < count:
-        slots.append(rng.choice(shuffled))
-    rng.shuffle(slots)
-    return slots[:count]
+def _is_off_chapter_for_target(q_obj: dict, target_chapters: list[int]) -> bool:
+    if not target_chapters:
+        return False
+    txt = " ".join([
+        str(q_obj.get("question") or ""),
+        str(q_obj.get("answer") or ""),
+        " ".join(str(x) for x in (q_obj.get("options") or [])),
+    ]).lower()
+    if target_chapters == [1]:
+        off_terms = [
+            "tcp throughput", "cwnd", "ssthresh", "aimd", "congestion avoidance",
+            "3-way handshake", "dns", "ns record", "bittorrent", "tit-for-tat",
+            "subnet", "/19", "/24", "cidr", "ethernet switch", "mac address",
+            "arp", "2d even-parity", "parity check", "ospf", "bgp", "dijkstra"
+        ]
+        if any(t in txt for t in off_terms):
+            return True
+    return False
 
 
 
-_NOISE_PREFIX_RE = re.compile(
-    r"^(?:Variant|Applied Check|Protocol Scenario|Challenging Case|Edge-Case Analysis|Multi-Factor Evaluation|Bottleneck\s*&\s*Trade-off Check)\s*(?:\([^)]*\))?\s*:\s*",
-    re.IGNORECASE,
-)
-_NOISE_SUFFIX_RE = re.compile(
-    r"(?:\s*\[Ch\.?\s*\d+\s*#\d+\]|\s*\(Set\s*\d+\))+$",
-    re.IGNORECASE,
-)
 
+def _is_dangling_context_question(q_obj: dict) -> bool:
+    q_low = str(q_obj.get("question") or "").lower()
+    bad_starts = [
+        "continuing from", "from the previous question", "using the combined",
+        "based on the previous", "in the previous question", "from question"
+    ]
+    return any(b in q_low for b in bad_starts)
+
+def _classify_question_strict(q_obj: dict) -> int | None:
+    if _is_dangling_context_question(q_obj):
+        return None
+    blob = " ".join([
+        str(q_obj.get("question") or ""),
+        str(q_obj.get("answer") or ""),
+        " ".join(str(x) for x in (q_obj.get("options") or [])),
+    ]).lower()
+
+    # Ch 6: Link Layer, LANs, MAC, Switches, Multiple Access
+    if any(k in blob for k in [
+        "vlan", "802.1q", "spanning tree", "stp", "cut-through", "slotted aloha", "pure aloha",
+        "csma/cd", "csma/ca", "csma", "cdma", "tdma", "fdma", "mac address", "switch table",
+        "arp", "fcs", "crc", "802.11", "wi-fi", "link layer", "data link", "multiple access",
+        "collision", "nic", "preamble", "sfd", "polling"
+    ]):
+        if "3,000 packets" in blob and "store-and-forward" in blob:
+            return 1
+        return 6
+
+    # Ch 4 & 5: Network Layer (IPv4/IPv6, Addressing, Routing, Control Plane)
+    if any(k in blob for k in [
+        "dijkstra", "poison reverse", "count-to-infinity", "bgp", "ospf", "rip", "igmp",
+        "mpls", "subnet", "cidr", "/19", "/20", "/23", "/24", "/28", "ttl", "time to live",
+        "icmp", "dhcp", "nat", "ipv4", "ipv6", "dual stack", "tunneling", "ip datagram",
+        "forwarding table", "routing table", "longest prefix", "autonomous system", "network layer",
+        "sdn", "openflow", "router input port"
+    ]):
+        return 4
+
+    # Ch 3: Transport Layer (TCP, UDP, RDT, Flow & Congestion Control)
+    if any(k in blob for k in [
+        "cwnd", "ssthresh", "rdt", "go-back-n", "gbn", "selective repeat", "tcp", "udp",
+        "time_wait", "mss", "mtu", "congestion", "fast recovery", "fast retransmit",
+        "flow control", "rwnd", "rcvbuffer", "samplertt", "estimatedrtt", "devrtt",
+        "timeoutinterval", "demultiplexing", "socket", "segment", "transport layer"
+    ]):
+        if any(fn in blob for fn in ["accept(", "bind(", "listen(", "connect("]):
+            return 2
+        return 3
+
+    # Ch 2: Application Layer (HTTP, DNS, Mail, P2P, Sockets)
+    if any(k in blob for k in [
+        "http", "301 moved", "pipelining", "smtp", "pop3", "imap", "dns", "cname", "mx record",
+        "ns record", "ftp", "bittorrent", "tit-for-tat", "conditional get", "if-modified-since",
+        "cookie", "web cache", "application layer", "accept(", "bind(", "listen(", "connect("
+    ]):
+        return 2
+
+    # Ch 1: Internet Overview, Delays, Switching, Access & Core
+    if any(k in blob for k in [
+        "propagation delay", "transmission delay", "queuing delay", "nodal delay",
+        "traffic intensity", "hfc", "cmts", "dsl", "dslam", "circuit-switched",
+        "circuit switching", "packet switching", "file distribution", "d_cs", "d_p2p",
+        "point of presence", "protocol stack", "encapsulation", "checksum"
+    ]):
+        return 1
+
+    raw_ch = int(_to_int_safe(q_obj.get("chapter"), 0))
+    return raw_ch if 1 <= raw_ch <= 6 else None
+
+def _matches_strict_chapter(q_obj: dict, ch: int) -> bool:
+    if _is_dangling_context_question(q_obj):
+        return False
+    return _classify_question_strict(q_obj) == ch
+
+def _fetch_pinecone_chapter_chunks(chapters: list[int], top_k: int = 6) -> list[str]:
+    api_key = os.environ.get("PINECONE_API_KEY", "").strip()
+    index_name = (os.environ.get("PINECONE_INDEX_NAME") or "netaiproj").strip()
+    if not api_key or not index_name:
+        return []
+    chunks: list[str] = []
+    try:
+        from pinecone import Pinecone  # type: ignore
+        pc = Pinecone(api_key=api_key)
+        idx = pc.Index(index_name)
+        ch_targets = chapters if chapters else [1, 2, 3, 4, 5, 6]
+        for ch in ch_targets:
+            q_txt = f"Computer Networks NES 312 Chapter {ch} concepts definitions formulas problems"
+            emb = pc.inference.embed(
+                model="llama-text-embed-v2",
+                inputs=[q_txt],
+                parameters={"input_type": "query"},
+            )
+            vec = emb[0]["values"] if emb and len(emb) > 0 else None
+            if not vec:
+                continue
+            res = idx.query(vector=vec, top_k=top_k, include_metadata=True)
+            matches = getattr(res, "matches", None) or (res.get("matches") if isinstance(res, dict) else []) or []
+            for m in matches:
+                meta = getattr(m, "metadata", None) or (m.get("metadata") if isinstance(m, dict) else {}) or {}
+                txt = str(meta.get("text") or meta.get("chunk") or meta.get("content") or "").strip()
+                if txt and txt not in chunks:
+                    chunks.append(txt[:1200])
+    except Exception:
+        pass
+    return chunks
+
+
+def _to_int_safe(val, default=0) -> int:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    if isinstance(val, (list, tuple, set)):
+        return len(val)
+    try:
+        m = re.findall(r"-?\d+", str(val or ""))
+        return int(m[0]) if m else default
+    except Exception:
+        return default
+
+
+def _build_smart_mcq_options(question: str = "", answer: str = "", distractors=None, count: int = 4):
+    target_n = int(_to_int_safe(count, 4))
+    if target_n < 2:
+        target_n = 4
+    ans = _clean_nes312_quiz_text(str(answer or ""))
+    opts: list[str] = []
+    if ans:
+        opts.append(ans)
+
+    if isinstance(distractors, (list, tuple, set)):
+        for d in distractors:
+            ds = _clean_nes312_quiz_text(str(d or ""))
+            if ds and len(ds) > 1 and ds.lower() != ans.lower() and ds not in opts:
+                opts.append(ds)
+            if len(opts) >= target_n:
+                break
+
+    num_match = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*(.+?)\s*$", ans)
+    if num_match and len(opts) < target_n:
+        val = float(num_match.group(1))
+        unit = num_match.group(2).strip()
+        cand_vals = [val * 2, val / 2 if val != 0 else 1.0, val + 1.0, val * 10]
+        for cv in cand_vals:
+            if len(opts) >= target_n:
+                break
+            fmt_v = f"{cv:.4f}".rstrip("0").rstrip(".") if abs(cv) < 1000 else f"{cv:.2f}"
+            cand = f"{fmt_v} {unit}".strip()
+            if cand.lower() != ans.lower() and cand not in opts:
+                opts.append(cand)
+
+    fallbacks = [
+        "Queueing delay increases sharply as traffic intensity approaches 1",
+        "Circuit switching reserves dedicated bandwidth per path while packet switching shares links statistically",
+        "Transmission delay equals packet size divided by link rate (L / R)",
+        "Propagation delay depends on physical distance and signal speed, not packet size",
+        "Packet loss occurs when router queue buffers overflow during bursty arrivals",
+        "End-to-end throughput is bottlenecked by the minimum link rate along the path",
+    ]
+    for fb in fallbacks:
+        if len(opts) >= target_n:
+            break
+        if fb.lower() != ans.lower() and fb not in opts:
+            opts.append(fb)
+
+    return opts[:target_n]
 def _clean_nes312_quiz_text(text: str) -> str:
     s = str(text or "").strip()
     if not s:
         return ""
-    prev = None
-    while prev != s:
-        prev = s
-        s = _NOISE_PREFIX_RE.sub("", s).strip()
-        s = _NOISE_SUFFIX_RE.sub("", s).strip()
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
 
-
-def _build_smart_mcq_options(question_text: str, answer_text: str, raw_options: list[str]) -> list[str]:
-    ans = _clean_nes312_quiz_text(answer_text)
-    q_low = (question_text or "").lower()
-
-    cleaned_raw: list[str] = []
-    for opt in (raw_options or []):
-        co = _clean_nes312_quiz_text(str(opt or ""))
-        if co and co not in cleaned_raw:
-            cleaned_raw.append(co)
-
-    distractors: list[str] = []
-    if any(k in q_low for k in ("cwnd", "ssthresh", "mss", "rtt", "window", "throughput", "delay", "queue", "hop", "prefix", "/2", "/3")):
-        distractors = [
-            "Doubles every RTT regardless of packet loss or buffer overflow.",
-            "Remains fixed at 1 segment regardless of link bandwidth or RTT.",
-            "Drops to zero after every successful ACK without retransmission.",
-        ]
-    elif any(k in q_low for k in ("tcp", "udp", "ack", "syn", "fin", "congestion", "flow control")):
-        distractors = [
-            "UDP guarantees ordered delivery and congestion window halving on loss.",
-            "TCP disables sequence numbers and flow control when buffers are full.",
-            "ACK numbers always echo the sender's physical MAC address.",
-        ]
-    elif any(k in q_low for k in ("dns", "http", "dhcp", "arp", "mac", "ip", "cidr", "subnet", "routing", "ospf", "rip", "bgp", "vlan")):
-        distractors = [
-            "ARP resolves domain names into public IPv6 prefixes across autonomous systems.",
-            "Switches forward frames by modifying IP TTL values at Layer 3.",
-            "RIP uses link bandwidth in Mbps as its metric with infinity set at 64.",
-        ]
-    else:
-        distractors = [
-            "It eliminates queuing and propagation delays across all network links.",
-            "It operates exclusively at Layer 1 without parsing protocol headers.",
-            "It replaces routing and transport reliability with static cable length.",
-        ]
-
-    ordered: list[str] = []
-    if ans:
-        ordered.append(ans)
-    for item in cleaned_raw + distractors:
-        if item and item not in ordered:
-            ordered.append(item)
-        if len(ordered) == 4:
-            break
-
-    while len(ordered) < 4:
-        ordered.append(f"None of the above networking mechanisms ({len(ordered)}).")
-
-    return ordered[:4]
+def _ordered_quiz_gemini_keys(keys=None):
+    if callable(globals().get("_role_ordered_keys")):
+        pool = keys if keys is not None else globals().get("GEMINI_API_KEYS") or globals().get("QUIZ_API_KEYS") or []
+        return _role_ordered_keys(list(pool), "quiz")
+    pool = keys if keys is not None else globals().get("GEMINI_API_KEYS") or globals().get("QUIZ_API_KEYS") or []
+    clean = [str(k).strip() for k in (pool or []) if isinstance(k, str) and str(k).strip()]
+    if len(clean) > 2:
+        return clean[2:] + clean[:2]
+    return clean
 
 
-def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
-    if not raw_text or not isinstance(raw_text, str):
-        return []
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
-            return [x for x in parsed["questions"] if isinstance(x, dict) and x.get("question")]
-        if isinstance(parsed, list):
-            return [x for x in parsed if isinstance(x, dict) and x.get("question")]
-    except Exception:
-        pass
-
-    # Salvage complete JSON objects inside the output even if truncated at the end
-    objects: list[dict[str, Any]] = []
-    start_idx: int | None = None
-    depth = 0
-    in_str = False
-    escape = False
-    for idx, ch in enumerate(cleaned):
-        if in_str:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            if depth == 0:
-                start_idx = idx
-            depth += 1
-        elif ch == "}":
-            if depth > 0:
-                depth -= 1
-                if depth == 0 and start_idx is not None:
-                    snippet = cleaned[start_idx : idx + 1]
-                    try:
-                        obj = json.loads(snippet)
-                        if isinstance(obj, dict) and obj.get("question"):
-                            objects.append(obj)
-                    except Exception:
-                        pass
-                    start_idx = None
-    return objects
+_NES312_CHAPTER_TOPICS = {
+    1: "Internet Edge/Core, Access Networks (DSL, Cable/HFC, FTTH), Circuit vs Packet Switching, Delays (Transmission, Propagation, Queueing, Processing), Throughput, and Protocol Layers",
+    2: "Application Layer: HTTP/1.1/2/3, Cookies, Web Caching/Conditional GET, DNS, SMTP/POP3/IMAP, and Socket Programming (TCP/UDP sockets)",
+    3: "Transport Layer: Multiplexing/Demultiplexing, UDP, Reliable Data Transfer (rdt 1.0-3.0, Go-Back-N, Selective Repeat), TCP Flow Control, Connection Management (3-way handshake), and Congestion Control (AIMD, Slow Start, Fast Recovery)",
+    4: "Network Layer (Data Plane): Router Architecture, IPv4/IPv6 Datagram Format, Subnetting, CIDR, Longest Prefix Match, NAT, DHCP, and ICMP",
+    5: "Network Layer (Control Plane): Link-State (Dijkstra/OSPF), Distance-Vector (Bellman-Ford/RIP), Autonomous Systems & BGP, and SDN Control Plane",
+    6: "Link Layer & LANs: Error Detection/CRC, Multiple Access Protocols (ALOHA, CSMA/CD, CSMA/CA), MAC Addresses, ARP, Ethernet, Switches, and VLANs",
+}
 
 
+_STRICT_CH_MAP = {
+    1: ("access network", "dslam", "cmts", "ftth", "hfc", "circuit switching", "packet switching", "propagation delay", "transmission delay", "queuing delay", "processing delay", "utilization", "throughput", "core", "edge"),
+    2: ("http", "dns", "smtp", "pop3", "imap", "socket", "af_inet", "sock_stream", "sock_dgram", "persistent", "cookie", "caching", "conditional get"),
+    3: ("tcp", "udp", "cwnd", "ssthresh", "aimd", "congestion control", "flow control", "3-way handshake", "syn", "fin", "ack", "sequence number", "checksum", "rdt", "go-back-n", "selective repeat", "pipelined"),
+    4: ("ipv4", "ipv6", "subnet", "cidr", "/2", "/3", "nat", "forwarding table", "longest prefix", "dhcp", "icmp", "fragmentation"),
+    5: ("ospf", "rip", "bgp", "dijkstra", "bellman-ford", "link state", "distance vector", "autonomous system", "sdn", "routing"),
+    6: ("mac", "arp", "ethernet", "vlan", "switch", "csma/cd", "csma/ca", "aloha", "crc", "frame", "link layer"),
+}
 
+def _chapter_match_score(q_obj: dict, ch: int) -> int:
+    blob = " ".join([
+        str(q_obj.get("question") or ""),
+        str(q_obj.get("answer") or ""),
+        str(q_obj.get("explanation") or ""),
+        " ".join(str(x) for x in (q_obj.get("options") or []) if isinstance(x, str)),
+    ]).lower()
+    kws = _STRICT_CH_MAP.get(ch, ())
+    score = 0
+    for kw in kws:
+        if kw in blob:
+            score += 3 if len(kw) > 4 else 2
+    return score
 
+def _infer_true_chapter(q_obj: dict, fallback_ch: int) -> int:
+    scores = {c: int(_to_int_safe(_chapter_match_score(q_obj, c), 0)) for c in range(1, 7)}
+    best = max(scores, key=lambda k: scores[k])
+    if int(_to_int_safe(scores.get(best), 0)) >= 2:
+        return int(_to_int_safe(best, fallback_ch))
+    return int(_to_int_safe(fallback_ch, 1))
 @router.post("/quiz")
 @router.post("/generate-quiz")
 @router.post("/quiz/generate")
@@ -231,6 +288,8 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
         q_type_raw = "mixed"
 
     raw_chapters = data.get("chapters")
+    if raw_chapters is None:
+        raw_chapters = data.get("chapter")
     chapters_list: list[int] | None = None
     if isinstance(raw_chapters, list) and raw_chapters:
         parsed_chs = []
@@ -253,9 +312,8 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
 
         pool = select_bank_sample(count=max(count * 3, 24), chapters=chapters_list)
         if chapters_list:
-            strict_ch = [q for q in pool if int(q.get("chapter") or 0) in chapters_list]
-            if strict_ch:
-                pool = strict_ch
+            strict_ch = [q for q in pool if _infer_true_chapter(q, int(q.get("chapter") or 0)) in chapters_list]
+            pool = strict_ch
         if q_type_raw in ("mcq", "solve") and pool:
             strict_type = [q for q in pool if str(q.get("type") or "").strip().lower() == q_type_raw]
             if strict_type:
@@ -280,7 +338,7 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 score -= 10
             if any(c in q_txt for c in core_markers):
                 score += 3
-            if 45 <= len(q_txt) <= 450:
+            if 45 <= _to_int_safe(len(q_txt), 0) <= 450:
                 score += 1
             return score
 
@@ -316,6 +374,21 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
         if chapters_list:
             full_bank = [q for q in full_bank if int(q.get("chapter") or 0) in chapters_list]
             per_ch_items = [q for q in per_ch_items if int(q.get("chapter") or 0) in chapters_list]
+
+        if chapters_list:
+            strict_candidates = [
+                q for q in full_bank
+                if any(_matches_strict_chapter(q, c) for c in chapters_list)
+            ]
+            if strict_candidates:
+                full_bank = strict_candidates
+        else:
+            full_bank = [q for q in full_bank if not _is_dangling_context_question(q)]
+            per_ch_items = [
+                q for q in per_ch_items
+                if _infer_true_chapter(q, int(_to_int_safe(q.get("chapter"), 0))) in chapters_list
+            ]
+
         source_candidates: list[dict[str, Any]] = []
         seen_seed: set[str] = set()
 
@@ -376,7 +449,10 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     ans_text = opts[0] if opts else "Queueing delay increases nonlinearly as traffic intensity approaches 1."
                 opts = _build_smart_mcq_options(q_text, ans_text, opts)
                 if ans_text not in opts:
-                    opts[0] = ans_text
+                    if opts:
+                        opts[0] = ans_text
+                    elif ans_text:
+                        opts = [ans_text]
             else:
                 opts = []
                 if not ans_text:
@@ -442,11 +518,20 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     break
             return out[:needed]
 
+        ch_specs = "\n".join([f"  - Chapter {c}: {_NES312_CHAPTER_TOPICS.get(c, f'NES 312 Chapter {c}')}" for c in target_chapters])
         prompt = (
+            f"CRITICAL DIFFICULTY MODE ({diff_raw.upper()}): If difficulty is 'hard', generate exam-grade questions "
+            "that are significantly harder than medium: require multi-step calculations, exact formulas, protocol state/edge cases, "
+            "or trade-offs across the full chapter (beginning, middle, and end-never just opening definitions). "
+            "Every number in the question MUST match the calculation in answer and explanation.\n"
             f"Using the provided NES 312 Computer Networks bank questions as reference, create EXACTLY {count} distinct questions.\n"
             f"Difficulty rule ({diff_raw}): Keep difficulty AT LEAST equal to or HARDER than the reference questions (never easier/shallower). "
-            f"If difficulty is 'hard', make them challenging exam questions with multi-step reasoning, formulas, edge cases, and bottlenecks.\n"
-            f"Allowed chapters: {target_chapters}. CRITICAL RULE: Every single question, its options, answer, and explanation MUST belong STRICTLY to its assigned chapter's topic:\n"+ "\n".join([f"  - Chapter {c}: {_NES312_CHAPTER_TOPICS.get(c, f'NES 312 Chapter {c}')}" for c in target_chapters]) + "\n"+ "Never mix concepts, protocols, or options from a different chapter into a question assigned to another chapter.\n"
+            "If difficulty is 'hard', make them challenging exam questions with multi-step reasoning, formulas, edge cases, and bottlenecks.\n"
+            f"Allowed chapters: {target_chapters}. STRICT CHAPTER LOCK: You are generating questions ONLY for chapters {target_chapters}. "
+            "Do NOT write questions about topics from other chapters (for example, do NOT put TCP/AIMD/3-way handshake, HTTP pipelining, RTS/CTS, or CIDR routing inside Chapter 1). "
+            "Every question, option, answer, and explanation MUST stay strictly inside:\n"
+            f"{ch_specs}\n"
+            "Never mix concepts, protocols, or options from a different chapter into a question assigned to another chapter.\n"
             f"Type rule ({q_type_raw}): mcq=4 options; solve=calculation/problem-solving with options []; mixed=mix mcq and solve.\n"
             f"Return ONLY a valid JSON array of EXACTLY {count} objects with keys: chapter, type, question, options, answer, explanation.\n"
             f"Reference items: {_json.dumps(compact, ensure_ascii=False)}"
@@ -520,11 +605,17 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
         out_q: list[dict[str, Any]] = []
         for i, item in enumerate(generated[:count], start=1):
             base_target = target_chapters[(i - 1) % len(target_chapters)]
-            matched_ch = _detect_chapter_from_q(item, base_target)
-            # If user requested specific chapters and question is outside them, remap or keep within allowed chapters
-            if chapters_list and matched_ch not in chapters_list:
-                matched_ch = chapters_list[0]
-            out_q.append(_normalize_q(item, i, forced_chapter=matched_ch))
+            true_ch = _infer_true_chapter(item, base_target)
+            if chapters_list:
+                other_scores = {c: _chapter_match_score(item, c) for c in range(1, 7) if c not in chapters_list}
+                req_score = max((_chapter_match_score(item, c) for c in chapters_list), default=0)
+                max_other = max(other_scores.values(), default=0)
+                if _to_int_safe(max_other, 0) > _to_int_safe(req_score, 0) and req_score == 0:
+                    continue
+                true_ch = chapters_list[0] if req_score > 0 else true_ch
+                if true_ch not in chapters_list:
+                    continue
+            out_q.append(_normalize_q(item, i, forced_chapter=true_ch))
 
         if len(out_q) < count:
             missing = count - len(out_q)
@@ -536,9 +627,75 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 out_q.append(_normalize_q(ex, len(out_q) + 1, forced_chapter=forced_ch))
 
         out_q = out_q[:count]
+        if not out_q:
+            for c_fb in target_chapters:
+                fb_qs = _load_local_quiz_bank_questions(
+                    chapter=c_fb,
+                    difficulty=diff_raw,
+                    q_type=q_type_raw,
+                    limit=count,
+                )
+                for idx_f, fq in enumerate(fb_qs, start=len(out_q) + 1):
+                    item_copy = dict(fq)
+                    item_copy["id"] = idx_f
+                    item_copy["chapter"] = c_fb
+                    out_q.append(item_copy)
+                if len(out_q) >= count:
+                    break
+            out_q = out_q[:count]
+
+        if chapters_list:
+            locked_q = [q for q in out_q if int(_to_int_safe(q.get("chapter"), 0)) in chapters_list]
+            if len(locked_q) < count:
+                existing_texts = {str(x.get("question") or "").strip().lower() for x in locked_q}
+                for c_fb in chapters_list:
+                    fb_qs = _load_local_quiz_bank_questions(
+                        chapter=c_fb,
+                        difficulty=diff_raw,
+                        q_type=q_type_raw,
+                        limit=max(count * 2, 10),
+                    )
+                    for fq in fb_qs:
+                        qt = str(fq.get("question") or "").strip().lower()
+                        if qt and qt not in existing_texts:
+                            item_copy = dict(fq)
+                            item_copy["chapter"] = c_fb
+                            locked_q.append(item_copy)
+                            existing_texts.add(qt)
+                            if len(locked_q) >= count:
+                                break
+                    if len(locked_q) >= count:
+                        break
+            out_q = locked_q[:count]
+
+        if q_type_raw in ("mcq", "solve"):
+            same_type_only = [q for q in out_q if str(q.get("type") or q.get("q_type") or "mcq").strip().lower() == q_type_raw]
+            if len(same_type_only) < count:
+                existing_q = {str(x.get("question") or "").strip().lower() for x in same_type_only}
+                for c_t in (chapters_list or [1, 2, 3, 4, 5, 6]):
+                    for cand in _load_local_quiz_bank_questions(chapter=c_t, difficulty=diff_raw, q_type=q_type_raw, limit=max(count * 3, 15)):
+                        ct = str(cand.get("type") or cand.get("q_type") or "").strip().lower()
+                        qt = str(cand.get("question") or "").strip().lower()
+                        if ct == q_type_raw and qt and qt not in existing_q:
+                            item_c = dict(cand)
+                            item_c["chapter"] = c_t
+                            same_type_only.append(item_c)
+                            existing_q.add(qt)
+                            if len(same_type_only) >= count:
+                                break
+                    if len(same_type_only) >= count:
+                        break
+            if same_type_only:
+                out_q = same_type_only[:count]
+
         for idx, q_obj in enumerate(out_q, start=1):
             q_obj["id"] = idx
             q_obj["difficulty"] = diff_raw
+            cls_ch = _classify_question_strict(q_obj)
+            if cls_ch is not None and (not chapters_list or cls_ch in chapters_list):
+                q_obj["chapter"] = cls_ch
+            elif chapters_list and int(_to_int_safe(q_obj.get("chapter"), 0)) not in chapters_list:
+                q_obj["chapter"] = chapters_list[0]
 
         return {
             "ok": True,

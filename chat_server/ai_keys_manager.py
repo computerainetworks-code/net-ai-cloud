@@ -96,7 +96,7 @@ def get_available_gemini_models(api_key: str) -> List[str]:
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
         req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with urllib.request.urlopen(req, timeout=25) as r:
             data = json.loads(r.read().decode("utf-8", errors="ignore"))
         for item in data.get("models", []) or []:
             if not isinstance(item, dict):
@@ -153,7 +153,7 @@ def get_available_groq_models(api_key: str) -> List[str]:
             headers={"Authorization": f"Bearer {api_key}"},
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with urllib.request.urlopen(req, timeout=25) as r:
             data = json.loads(r.read().decode("utf-8", errors="ignore"))
         for item in data.get("data", []) or []:
             if not isinstance(item, dict):
@@ -233,7 +233,7 @@ def call_gemini_fast(
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=15) as r:
+                    with urllib.request.urlopen(req, timeout=25) as r:
                         data = json.loads(r.read().decode("utf-8", errors="ignore"))
                     parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
                     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
@@ -296,7 +296,7 @@ def call_groq_fallback(
                     },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=12) as r:
+                with urllib.request.urlopen(req, timeout=25) as r:
                     data = json.loads(r.read().decode("utf-8", errors="ignore"))
                 content = (data.get("choices", [{}])[0].get("message", {}).get("content", "") or "").strip()
                 if content:

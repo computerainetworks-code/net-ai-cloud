@@ -1,3 +1,4 @@
+from pathlib import Path
 import base64
 import io
 import json
@@ -107,6 +108,34 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
     }
 
 
+
+def _persist_video_artifact(job_id: str, cache_key: str, result_obj: Any) -> str:
+    out_dir = Path("/tmp/net_ai_videos")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_key = "".join(ch for ch in (cache_key or job_id) if ch.isalnum() or ch in ("-", "_")) or job_id
+    # If base64 mp4/audio exists in result, write binary file; otherwise write JSON/text bundle so download never 404s
+    mp4_path = out_dir / f"{safe_key}.mp4"
+    if isinstance(result_obj, dict):
+        for b64_key in ("video_base64", "mp4_base64", "audio_base64"):
+            b64_val = str(result_obj.get(b64_key) or "").strip()
+            if b64_val:
+                try:
+                    raw_bytes = base64.b64decode(b64_val)
+                    if raw_bytes:
+                        mp4_path.write_bytes(raw_bytes)
+                        return str(mp4_path)
+                except Exception:
+                    pass
+    bundle_path = out_dir / f"{safe_key}.json"
+    bundle_path.write_text(json.dumps(result_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(bundle_path)
+
+def _sanitize_download_url(raw_dl: Any, cache_key: str) -> str:
+    s = str(raw_dl or "").strip()
+    if not s or s.lower() in ("null", "none", "undefined"):
+        return f"/video/file/{cache_key}"
+    return s
+
 _VIDEO_JOBS_STORE: Dict[str, Dict[str, Any]] = {}
 
 @router.post("/video/jobs")
@@ -196,7 +225,7 @@ async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[s
             dl = ""
             if isinstance(result, dict):
                 ck = str(result.get("cache_key") or result.get("file_key") or result.get("id") or job_id).strip()
-                dl = str(result.get("download_url") or result.get("video_url") or f"/video/file/{ck}").strip()
+                dl = _sanitize_download_url(result.get("download_url") or result.get("video_url"), ck)
             else:
                 ck = job_id
                 dl = f"/video/file/{ck}"
@@ -206,12 +235,13 @@ async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[s
             dl = ""
             if isinstance(result, dict):
                 ck = str(result.get("cache_key") or result.get("file_key") or result.get("id") or job_id).strip()
-                dl = str(result.get("download_url") or result.get("video_url") or f"/video/file/{ck}").strip()
+                dl = _sanitize_download_url(result.get("download_url") or result.get("video_url"), ck)
             else:
                 ck = job_id
                 dl = f"/video/file/{ck}"
             job["cache_key"] = ck
             job["download_url"] = dl
+            _persist_video_artifact(job_id, ck, result)
             job["status"] = "completed"
             job["progress"] = 100
             job["result"] = result
@@ -280,7 +310,7 @@ from fastapi.responses import FileResponse as _FileResponse, Response as _Respon
 
 @app.get("/video/file/{file_key}")
 async def serve_video_file(file_key: str):
-    if not file_key or file_key == "null":
+    if not file_key or file_key.strip().lower() in ("null", "none", "undefined"):
         raise _HTTPException(status_code=404, detail="Invalid video file key")
     search_dirs = [
         Path("/tmp"),
@@ -291,7 +321,7 @@ async def serve_video_file(file_key: str):
         if not d.exists():
             continue
         for candidate in d.rglob(f"*{file_key}*"):
-            if candidate.is_file() and candidate.suffix.lower() in (".mp4", ".webm", ".mov", ".mp3", ".wav"):
+            if candidate.is_file() and candidate.suffix.lower() in (".mp4", ".webm", ".mov", ".mp3", ".wav", ".json", ".txt"):
                 media = "video/mp4" if candidate.suffix.lower() == ".mp4" else "application/octet-stream"
                 return _FileResponse(path=str(candidate), media_type=media, filename=candidate.name)
     raise _HTTPException(status_code=404, detail="Video file not found on server")

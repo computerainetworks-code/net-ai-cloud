@@ -80,7 +80,8 @@ class VideoApi {
     }
 
     final first = jsonDecode(utf8.decode(start.bodyBytes)) as Map<String, dynamic>;
-    String? downloadUrl = first['download_url']?.toString();
+    final rawFirstDl = first['download_url']?.toString();
+    String? downloadUrl = (rawFirstDl == null || rawFirstDl.isEmpty || rawFirstDl == 'null' || rawFirstDl == 'None') ? null : rawFirstDl;
     final jobId = first['job_id']?.toString();
 
     final deadline = DateTime.now().add(maxWait);
@@ -101,7 +102,9 @@ class VideoApi {
       final status = (j['status'] ?? '').toString();
       onStatus?.call(status);
       if (status == 'completed') {
-        downloadUrl = (j['download_url'] ?? '/video/file/${j['cache_key']}').toString();
+        final rawJobDl = j['download_url']?.toString();
+        final ckVal = (j['cache_key'] ?? jobId).toString();
+        downloadUrl = (rawJobDl == null || rawJobDl.isEmpty || rawJobDl == 'null' || rawJobDl == 'None') ? '/video/file/$ckVal' : rawJobDl;
       } else if (status == 'failed' || status == 'error') {
         throw VideoApiException((j['error'] ?? 'Video generation failed').toString());
       }

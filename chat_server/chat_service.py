@@ -96,8 +96,7 @@ def _generate_mermaid_via_groq(prompt: str, explanation: str, lang: str) -> str:
     if not content:
         raise RuntimeError("Empty Mermaid response from Groq.")
 
-    m = re.search(r"```mermaid\s*([\s\S]*?)```", content, re.IGNORECASE)
-    inner = (m.group(1) if m else content).replace("```mermaid", "").replace("```", "").strip()
+    inner = _sanitize_mermaid_code(content)
     return f"```mermaid\n{inner}\n```"
 
 
@@ -219,7 +218,7 @@ def _call_gemini_chat(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req_obj, timeout=7) as resp:
+                with urllib.request.urlopen(req_obj, timeout=25) as resp:
                     body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                     cands = body.get("candidates") or []
                     if cands:
@@ -298,7 +297,7 @@ def _call_groq_chat(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req_obj, timeout=11) as resp:
+                with urllib.request.urlopen(req_obj, timeout=25) as resp:
                     body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                     choices = body.get("choices") or []
                     if choices:
@@ -322,40 +321,88 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
         parts.append(explicit_ctx.strip()[:2500])
 
     api_key = os.environ.get("PINECONE_API_KEY", "").strip()
-    index_name = os.environ.get("PINECONE_INDEX_NAME", "").strip()
+    index_name = (os.environ.get("PINECONE_INDEX_NAME") or "netaiproj").strip()
     if api_key and index_name and query.strip():
         try:
             from pinecone import Pinecone  # type: ignore
             pc = Pinecone(api_key=api_key)
             idx = pc.Index(index_name)
-            # Query via inference embedding if supported by index/client
-            try:
-                emb = pc.inference.embed(
-                    model="llama-text-embed-v2",
-                    inputs=[query[:800]],
-                    parameters={"input_type": "query"},
-                )
-                vec = emb[0]["values"] if emb and len(emb) > 0 else None
-                if vec:
-                    res = idx.query(vector=vec, top_k=3, include_metadata=True)
-                    matches = getattr(res, "matches", None) or (res.get("matches") if isinstance(res, dict) else []) or []
-                    for m in matches:
-                        meta = getattr(m, "metadata", None) or (m.get("metadata") if isinstance(m, dict) else {}) or {}
-                        txt = str(meta.get("text") or meta.get("chunk") or meta.get("content") or "").strip()
-                        if txt:
-                            parts.append(txt[:900])
-            except Exception:
-                pass
+            emb = pc.inference.embed(
+                model="llama-text-embed-v2",
+                inputs=[query[:800]],
+                parameters={"input_type": "query"},
+            )
+            vec = emb[0]["values"] if emb and len(emb) > 0 else None
+            if vec:
+                res = idx.query(vector=vec, top_k=5, include_metadata=True)
+                matches = getattr(res, "matches", None) or (res.get("matches") if isinstance(res, dict) else []) or []
+                for m in matches:
+                    score = getattr(m, "score", None)
+                    if score is None and isinstance(m, dict):
+                        score = m.get("score")
+                    if score is not None and float(score) < 0.25:
+                        continue
+                    meta = getattr(m, "metadata", None) or (m.get("metadata") if isinstance(m, dict) else {}) or {}
+                    txt = str(meta.get("text") or meta.get("chunk") or meta.get("content") or "").strip()
+                    if txt:
+                        parts.append(txt[:1000])
         except Exception:
             pass
 
     combined = "\n---\n".join(p for p in parts if p)
-    return combined[:3500]
+    return combined[:3800]
+
+
+def _sanitize_mermaid_code(raw_code: str) -> str:
+    txt = (raw_code or "").strip()
+    m = re.search(r"```mermaid\s*([\s\S]*?)```", txt, re.IGNORECASE)
+    if m:
+        txt = m.group(1).strip()
+    txt = txt.replace("```mermaid", "").replace("```", "").strip()
+
+    lines = [ln.rstrip() for ln in txt.splitlines() if ln.strip()]
+    valid_starters = (
+        "flowchart ", "flowchart	", "graph ", "graph	",
+        "sequencediagram", "statediagram", "classdiagram", "erdiagram"
+    )
+
+    start_idx = 0
+    for i, ln in enumerate(lines):
+        low = ln.strip().lower()
+        if low.startswith(valid_starters) or low in ("flowchart", "graph", "sequencediagram"):
+            start_idx = i
+            break
+
+    cleaned_lines = lines[start_idx:] if lines else ["flowchart TB", "    A[Client] --> B[Server]"]
+    first_low = cleaned_lines[0].strip().lower()
+    if not (first_low.startswith(valid_starters) or first_low in ("flowchart", "graph", "sequencediagram")):
+        cleaned_lines.insert(0, "flowchart TB")
+
+    final_lines: list[str] = []
+    is_seq = cleaned_lines[0].strip().lower().startswith("sequencediagram")
+    for idx, ln in enumerate(cleaned_lines):
+        s = ln.strip()
+        if idx == 0:
+            final_lines.append(s)
+            continue
+        if is_seq:
+            if ":" in s and not s.startswith(("participant ", "actor ", "autonumber", "note ", "loop ", "alt ", "else ", "opt ", "end", "activate ", "deactivate ")):
+                left, right = s.split(":", 1)
+                right_clean = right.strip().replace('"', "'")
+                final_lines.append(f"    {left.strip()}: {right_clean}")
+            else:
+                final_lines.append(f"    {s}")
+        else:
+            # Avoid unescaped double quotes inside node labels breaking Mermaid parsers
+            s_fixed = re.sub(r'\[([^\]]*)\]', lambda match: "[" + match.group(1).replace('"', "'") + "]", s)
+            final_lines.append(f"    {s_fixed}")
+
+    return "\n".join(final_lines).strip()
 
 
 def _extract_mermaid_block(text: str) -> str:
     m = re.search(r"```mermaid\s*(.*?)```", text or "", flags=re.DOTALL | re.IGNORECASE)
-    return m.group(1).strip() if m else ""
+    return _sanitize_mermaid_code(m.group(1)) if m else ""
 
 
 
@@ -387,9 +434,9 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     )
 
     sys_prompt = (
-        "You are net.AI, a strict teaching assistant exclusively for Computer Networks (NES 312).\n"
-        "- STRICT SCOPE RULE: Answer ONLY topics belonging to Computer Networks (NES 312). "
-        "If a question is outside Computer Networks (NES 312), politely decline answering from outside the course material.\n"
+        "You are net.AI, a strict teaching assistant exclusively for Computer Networks (NES 312) grounded in Pinecone course material.\n"
+        "- STRICT PINECONE & COURSE MATERIAL RULE: Rely ONLY on the retrieved Pinecone course context provided and Computer Networks (NES 312) material. "
+        "If the topic is outside Computer Networks (NES 312) or not covered in the retrieved course context, state clearly in Arabic or English (matching the user) that it is outside NES 312 or not available in the course material, and never mention Pinecone or vector indexes.\n"
         "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
         "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
         "- When an image is provided, inspect all text, IPs, masks, arrows, and labels carefully before answering.\n"
@@ -411,6 +458,10 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     mode_note = "User requested direct answer." if direct_solve else "Use Socratic guidance unless direct answer requested."
     diag_note = "User explicitly requested a diagram." if explicit_diagram else "Include a ```mermaid ... ``` block ONLY if genuinely helpful for NES 312."
     slide_ctx = _retrieve_nes312_context(user_q, str(extra_data.get("context") or extra_data.get("slide_context") or ""))
+    if not slide_ctx.strip() and not img_parts:
+        no_ctx_msg = "عذراً، هذا الموضوع خارج نطاق مادة NES 312 أو غير متوفر ضمن محتوى المادة المعتمد، لذا لا يمكنني الإجابة عنه."
+        return {"ok": True, "reply": no_ctx_msg, "response": no_ctx_msg, "answer": no_ctx_msg, "mermaid": "", "has_diagram": False, "provider": "pinecone_guard"}
+
     ctx_block = f"\n\n[NES 312 Slide / Problem Context]:\n{slide_ctx}" if slide_ctx else ""
     msgs.append({"role": "user", "content": f"{user_q}{ctx_block}\n\n[{mode_note} {diag_note}]"})
 

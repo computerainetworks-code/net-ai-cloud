@@ -2101,7 +2101,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 45));
 
       if (!mounted) return;
       if (resp.statusCode == 200) {
