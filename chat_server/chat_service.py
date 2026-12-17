@@ -320,18 +320,14 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
     if explicit_ctx and explicit_ctx.strip():
         parts.append(explicit_ctx.strip()[:2500])
 
-    q_low = (query or "").lower()
-    is_meta_q = any(k in q_low for k in (
-        "syllabus", "course", "instructor", "professor", "lecturer", "doctor", "dr.", "email", "e-mail",
-        "office hours", "grading", "textbook", "nes 312", "nes312", "chapter", "book", "question", "quiz",
-        "سيلبس", "منهاج", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "المادة", "معلومات المادة",
-        "الساعات المكتبية", "توزيع العلامات", "الكتاب", "الشباتر", "أسئلة", "اسئلة", "كويز"
-    ))
+    q = (query or "").strip()
+    q_low = q.lower()
 
     api_key = os.environ.get("PINECONE_API_KEY", "").strip()
     index_name = (os.environ.get("PINECONE_INDEX_NAME") or "netaiproj").strip()
     namespace = (os.environ.get("PINECONE_NAMESPACE") or "__default__").strip()
-    if api_key and index_name and query.strip():
+
+    if api_key and index_name and q:
         try:
             import urllib.request
             import json as _json
@@ -343,20 +339,21 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
             if host:
                 if not str(host).startswith("http"):
                     host = f"https://{host}"
-                search_queries = [query[:800]]
-                if is_meta_q:
-                    search_queries.extend([
-                        "NES 312 syllabus Mohammad Al-Rousan alrousan@just.edu.jo instructor email course overview",
-                        "NES 312 Syllabus chapters textbook questions",
-                    ])
-                seen_chunks: set[str] = set()
+
+                queries_to_run: list[str] = [q[:800]]
+                if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة")):
+                    queries_to_run.append("NES 312 syllabus Dr. Mohammad Al-Rousan alrousan@just.edu.jo course overview")
+                if any(w in q_low for w in ("chapter", "ch", "book", "question", "quiz", "شابتر", "فصل", "كتاب", "سؤال", "أسئلة", "اسئلة")):
+                    queries_to_run.append(f"NES 312 Computer Networks textbook {q[:400]}")
+
+                seen: set[str] = set()
                 url = f"{host}/namespaces/{namespace}/documents/search"
-                for q_str in search_queries:
+                for sq in queries_to_run:
                     payload = _json.dumps({
-                        "top_k": 8 if is_meta_q else 6,
-                        "include_fields": ["chunk_text", "title"],
+                        "top_k": 10,
+                        "include_fields": ["chunk_text", "text", "content", "title"],
                         "score_by": [
-                            {"type": "embed", "field": "chunk_text", "query": q_str}
+                            {"type": "embed", "field": "chunk_text", "query": sq}
                         ],
                     }).encode("utf-8")
                     req = urllib.request.Request(
@@ -369,7 +366,7 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
                             "X-Pinecone-API-Version": "2026-07",
                         },
                     )
-                    with urllib.request.urlopen(req, timeout=10) as resp:
+                    with urllib.request.urlopen(req, timeout=12) as resp:
                         data = _json.loads(resp.read().decode("utf-8", errors="ignore"))
                     matches = data.get("matches") or data.get("documents") or data.get("results") or []
                     for m in matches:
@@ -378,18 +375,17 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
                         txt = str(m.get("chunk_text") or m.get("text") or m.get("content") or "").strip()
                         title_s = str(m.get("title") or m.get("_id") or "").strip()
                         combined_txt = f"[{title_s}] {txt}" if title_s and title_s.lower() not in txt.lower() else txt
-                        norm_key = combined_txt[:220].lower()
-                        if combined_txt and norm_key not in seen_chunks:
-                            seen_chunks.add(norm_key)
-                            parts.append(combined_txt[:1200])
+                        key = combined_txt[:220].lower()
+                        if combined_txt and key not in seen:
+                            seen.add(key)
+                            parts.append(combined_txt[:1300])
         except Exception:
             pass
 
-    if any(k in q_low for k in ("دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "doctor", "instructor", "professor", "email", "e-mail", "syllabus", "سيلبس")):
-        parts.append("[NES 312 Instructor Info] Course Instructor: Dr. Mohammad Al-Rousan, Email: alrousan@just.edu.jo.")
+    if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة")):
+        parts.append("[NES 312 Official Info] Instructor: Dr. Mohammad Al-Rousan, Email: alrousan@just.edu.jo, Course: NES 312 (Computer Networks).")
 
-    combined = "\n---\n".join(p for p in parts if p)
-    return combined[:4500]
+    return "\n---\n".join(p for p in parts if p)[:5200]
 
 def _sanitize_mermaid_code(raw_code: str) -> str:
     txt = (raw_code or "").strip()
