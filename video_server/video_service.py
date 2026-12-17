@@ -10,7 +10,7 @@ from gtts import gTTS
 
 router = APIRouter()
 
-MODELS_PRIORITY = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
+MODELS_PRIORITY = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest")
 
 
 def _get_gemini_keys() -> List[str]:
