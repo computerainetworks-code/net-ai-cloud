@@ -458,7 +458,14 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     mode_note = "User requested direct answer." if direct_solve else "Use Socratic guidance unless direct answer requested."
     diag_note = "User explicitly requested a diagram." if explicit_diagram else "Include a ```mermaid ... ``` block ONLY if genuinely helpful for NES 312."
     slide_ctx = _retrieve_nes312_context(user_q, str(extra_data.get("context") or extra_data.get("slide_context") or ""))
-    if not slide_ctx.strip() and not img_parts:
+    q_low_guard = user_q.lower()
+    is_syllabus_or_course_q = any(k in q_low_guard for k in (
+        "syllabus", "course", "instructor", "professor", "lecturer", "doctor", "dr.", "email", "e-mail",
+        "office hours", "grading", "textbook", "nes 312", "nes312",
+        "سيلبس", "منهاج", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "المادة", "معلومات المادة",
+        "الساعات المكتبية", "توزيع العلامات", "الكتاب المقرر", "الشباتر"
+    ))
+    if not slide_ctx.strip() and not img_parts and not is_syllabus_or_course_q:
         no_ctx_msg = "عذراً، هذا الموضوع خارج نطاق مادة NES 312 أو غير متوفر ضمن محتوى المادة المعتمد، لذا لا يمكنني الإجابة عنه."
         return {"ok": True, "reply": no_ctx_msg, "response": no_ctx_msg, "answer": no_ctx_msg, "mermaid": "", "has_diagram": False, "provider": "pinecone_guard"}
 

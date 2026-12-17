@@ -312,16 +312,25 @@ from fastapi.responses import FileResponse as _FileResponse, Response as _Respon
 async def serve_video_file(file_key: str):
     if not file_key or file_key.strip().lower() in ("null", "none", "undefined"):
         raise _HTTPException(status_code=404, detail="Invalid video file key")
+    clean_key = file_key.strip()
+    base_key = clean_key.split(".", 1)[0]
     search_dirs = [
         Path("/tmp"),
         Path("/tmp/net_ai_videos"),
+        Path("/tmp/videos"),
         Path(__file__).resolve().parent,
+        Path(__file__).resolve().parent / "output",
+        Path(__file__).resolve().parent / "videos",
     ]
-    for d in search_dirs:
-        if not d.exists():
-            continue
-        for candidate in d.rglob(f"*{file_key}*"):
-            if candidate.is_file() and candidate.suffix.lower() in (".mp4", ".webm", ".mov", ".mp3", ".wav", ".json", ".txt"):
-                media = "video/mp4" if candidate.suffix.lower() == ".mp4" else "application/octet-stream"
-                return _FileResponse(path=str(candidate), media_type=media, filename=candidate.name)
-    raise _HTTPException(status_code=404, detail="Video file not found on server")
+    exts = (".mp4", ".webm", ".mov", ".mp3", ".wav", ".json", ".txt")
+    for pattern in (f"*{clean_key}*", f"*{base_key}*"):
+        for d in search_dirs:
+            if not d.exists():
+                continue
+            for candidate in d.rglob(pattern):
+                if candidate.is_file() and candidate.suffix.lower() in exts:
+                    media = "video/mp4" if candidate.suffix.lower() == ".mp4" else (
+                        "application/json" if candidate.suffix.lower() == ".json" else "application/octet-stream"
+                    )
+                    return _FileResponse(path=str(candidate), media_type=media, filename=candidate.name)
+    raise _HTTPException(status_code=404, detail=f"Video file not found on server for key: {clean_key}")
