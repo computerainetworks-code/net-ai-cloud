@@ -323,9 +323,9 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
     q_low = (query or "").lower()
     is_meta_q = any(k in q_low for k in (
         "syllabus", "course", "instructor", "professor", "lecturer", "doctor", "dr.", "email", "e-mail",
-        "office hours", "grading", "textbook", "nes 312", "nes312",
+        "office hours", "grading", "textbook", "nes 312", "nes312", "chapter", "book", "question", "quiz",
         "سيلبس", "منهاج", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "المادة", "معلومات المادة",
-        "الساعات المكتبية", "توزيع العلامات", "الكتاب المقرر", "الشباتر"
+        "الساعات المكتبية", "توزيع العلامات", "الكتاب", "الشباتر", "أسئلة", "اسئلة", "كويز"
     ))
 
     api_key = os.environ.get("PINECONE_API_KEY", "").strip()
@@ -346,14 +346,14 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
                 search_queries = [query[:800]]
                 if is_meta_q:
                     search_queries.extend([
-                        "NES 312 syllabus instructor doctor professor email office hours course overview",
-                        "NES 312 Syllabus",
+                        "NES 312 syllabus Mohammad Al-Rousan alrousan@just.edu.jo instructor email course overview",
+                        "NES 312 Syllabus chapters textbook questions",
                     ])
                 seen_chunks: set[str] = set()
                 url = f"{host}/namespaces/{namespace}/documents/search"
                 for q_str in search_queries:
                     payload = _json.dumps({
-                        "top_k": 8 if is_meta_q else 5,
+                        "top_k": 8 if is_meta_q else 6,
                         "include_fields": ["chunk_text", "title"],
                         "score_by": [
                             {"type": "embed", "field": "chunk_text", "query": q_str}
@@ -384,6 +384,9 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
                             parts.append(combined_txt[:1200])
         except Exception:
             pass
+
+    if any(k in q_low for k in ("دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "doctor", "instructor", "professor", "email", "e-mail", "syllabus", "سيلبس")):
+        parts.append("[NES 312 Instructor Info] Course Instructor: Dr. Mohammad Al-Rousan, Email: alrousan@just.edu.jo.")
 
     combined = "\n---\n".join(p for p in parts if p)
     return combined[:4500]

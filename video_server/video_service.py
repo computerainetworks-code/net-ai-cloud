@@ -11,6 +11,7 @@ import uuid as _uuid
 
 import httpx
 from fastapi import APIRouter, Body as _Body, FastAPI as _FastAPI, HTTPException as _HTTPException, Request as _Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse as _FileResponse
 from gtts import gTTS
 
@@ -92,10 +93,7 @@ def _fetch_course_chunks(topic: str, top_k: int = 3) -> List[Dict[str, str]]:
             if dedup_key in seen_keys:
                 continue
             seen_keys.add(dedup_key)
-            chunks_out.append({
-                "title": title_s,
-                "text": txt[:1100],
-            })
+            chunks_out.append({"title": title_s, "text": txt[:1100]})
             if len(chunks_out) >= max(2, min(int(top_k or 3), 3)):
                 break
     except Exception:
@@ -116,13 +114,19 @@ def _text_to_mp3_base64(text: str, lang: str = "ar") -> str:
     return base64.b64encode(buf.read()).decode("ascii")
 
 
+def _estimate_duration_sec(narration: str) -> int:
+    words = [w for w in (narration or "").split() if w.strip()]
+    if not words:
+        return 15
+    return max(12, min(45, int(round(len(words) / 2.3))))
+
+
 @router.post("/generate-video")
 async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -> Dict[str, Any]:
     data = payload if isinstance(payload, dict) else {}
     topic = str(data.get("topic") or data.get("prompt") or "").strip()
     lang = str(data.get("lang") or "ar").strip().lower()
-    chunk_count = int(data.get("chunk_count") or 3)
-    chunk_count = max(2, min(chunk_count, 3))
+    chunk_count = max(2, min(int(data.get("chunk_count") or 3), 3))
 
     if not topic:
         return {"error": "topic is required", "slides": []}
@@ -132,38 +136,37 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
         return {"error": "No Google Gemini API keys configured", "slides": []}
 
     course_chunks = await _asyncio.to_thread(_fetch_course_chunks, topic, chunk_count)
-    if course_chunks:
-        chunks_context = "\n---\n".join(
-            f"[{c['title']}] {c['text']}" for c in course_chunks
-        )
-    else:
-        chunks_context = f"Topic: {topic} (NES 312 Computer Networks)"
+    chunks_context = (
+        "\n---\n".join(f"[{c['title']}] {c['text']}" for c in course_chunks)
+        if course_chunks
+        else f"Topic: {topic} (NES 312 Computer Networks)"
+    )
 
     is_ar = lang.startswith("ar")
     if is_ar:
         language_instruction = (
-            "Write the explanation script in clear, natural, everyday Arabic suitable for a university student "
-            "(avoid stiff classical Arabic, avoid robotic word dumps, and keep technical terms "
-            "like TCP, UDP, IP, ACK, window, congestion, HTTP, DNS in English). "
-            "Explain the underlying idea clearly so the student actually understands how and why it works, "
+            "Write a short, clear, natural explanation script (total video ~60 to 120 seconds across 3 slides) "
+            "in clear, natural everyday Arabic for a university student (avoid stiff classical Arabic, avoid robotic word dumps, "
+            "and keep technical terms like TCP, UDP, IP, ACK, window, congestion, HTTP, DNS in English). "
+            "Explain the underlying idea clearly so the student understands how and why it works, "
             "instead of reading slide text or raw chunks verbatim."
         )
     else:
         language_instruction = (
-            "Write the explanation script in clear, natural, conversational English for a student, "
-            "explaining the concept intuitively rather than reading raw slide text verbatim."
+            "Write a short, clear, natural explanation script (total video ~60 to 120 seconds across 3 slides) "
+            "in conversational English for a student, explaining the concept intuitively rather than reading raw slide text verbatim."
         )
 
     prompt = (
-        f"You are an instructor creating a clear, helpful video explanation for NES 312 (Computer Networks) "
+        f"You are an instructor creating a short 1-2 minute video explanation for NES 312 (Computer Networks) "
         f"about: \"{topic}\".\n"
         f"{language_instruction}\n"
-        f"The audio narration will be spoken by a Text-to-Speech voice: keep each slide narration "
-        f"focused, natural, and easy to follow so the student grasps the idea smoothly.\n"
+        f"The audio narration will be spoken by a Text-to-Speech voice: keep each slide narration concise, natural, "
+        f"and easy to follow (around 25-40 words per slide).\n"
         f"Use these retrieved course chunks as your factual ground:\n{chunks_context}\n\n"
         f"Return ONLY valid JSON with keys:\n"
         f"- \"title\": short clear title\n"
-        f"- \"slides\": list of 3 to 4 slide objects, each with:\n"
+        f"- \"slides\": list of 3 slide objects, each with:\n"
         f"    * \"title\": short slide heading\n"
         f"    * \"bullets\": list of 3 concise visual points shown on the slide (NOT a wall of text)\n"
         f"    * \"mermaid_code\": simple diagram code or empty string\n"
@@ -189,9 +192,7 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
                     if resp.status_code != 200:
                         last_err = f"{model_name} HTTP {resp.status_code}"
                         continue
-                    text = (
-                        resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    ).strip()
+                    text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                     if text.startswith("```"):
                         text = text.strip("`").replace("json", "", 1).strip()
                     slides_payload = json.loads(text)
@@ -205,10 +206,15 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
     if not slides_payload or "slides" not in slides_payload or not isinstance(slides_payload["slides"], list):
         return {"error": last_err or "Failed to generate slides", "slides": [], "source_chunks": course_chunks}
 
-    for slide in slides_payload["slides"]:
+    total_sec = 0
+    for idx, slide in enumerate(slides_payload["slides"]):
         if not isinstance(slide, dict):
             continue
         narration = str(slide.get("narration") or "").strip()
+        dur = _estimate_duration_sec(narration)
+        slide["duration_sec"] = dur
+        slide["slide_index"] = idx
+        total_sec += dur
         try:
             audio_b64 = await _asyncio.to_thread(_text_to_mp3_base64, narration, lang)
             slide["audio_base64"] = audio_b64
@@ -220,30 +226,19 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
     return {
         "title": slides_payload.get("title", topic),
         "lang": lang,
+        "estimated_duration_sec": total_sec,
         "source_chunks": course_chunks,
         "slides": slides_payload["slides"],
     }
 
 
-def _persist_video_artifact(job_id: str, cache_key: str, result_obj: Any) -> str:
+def _persist_video_artifact(job_id: str, cache_key: str, result_obj: Any) -> Path:
     out_dir = Path("/tmp/net_ai_videos")
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_key = "".join(ch for ch in (cache_key or job_id) if ch.isalnum() or ch in ("-", "_")) or job_id
-    mp4_path = out_dir / f"{safe_key}.mp4"
-    if isinstance(result_obj, dict):
-        for b64_key in ("video_base64", "mp4_base64", "audio_base64"):
-            b64_val = str(result_obj.get(b64_key) or "").strip()
-            if b64_val:
-                try:
-                    raw_bytes = base64.b64decode(b64_val)
-                    if raw_bytes:
-                        mp4_path.write_bytes(raw_bytes)
-                        return str(mp4_path)
-                except Exception:
-                    pass
-    bundle_path = out_dir / f"{safe_key}.json"
-    bundle_path.write_text(json.dumps(result_obj, ensure_ascii=False, indent=2), encoding="utf-8")
-    return str(bundle_path)
+    artifact_path = out_dir / f"{safe_key}.json"
+    artifact_path.write_text(json.dumps(result_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    return artifact_path
 
 
 def _sanitize_download_url(raw_dl: Any, cache_key: str) -> str:
@@ -253,45 +248,16 @@ def _sanitize_download_url(raw_dl: Any, cache_key: str) -> str:
     return s
 
 
-_VIDEO_JOBS_STORE: Dict[str, Dict[str, Any]] = {}
 _VIDEO_JOBS: Dict[str, Dict[str, Any]] = {}
 
-
-@router.post("/video/jobs")
-async def create_video_job_compat(payload: Dict[str, Any] = _Body(default={})) -> Dict[str, Any]:
-    job_id = str(_uuid.uuid4())
-    result = await generate_video_endpoint(payload)
-    has_err = bool(result.get("error"))
-    job_obj = {
-        "job_id": job_id,
-        "id": job_id,
-        "status": "failed" if has_err else "completed",
-        "done": not has_err,
-        "result": result,
-        **result,
-    }
-    _VIDEO_JOBS_STORE[job_id] = job_obj
-    return job_obj
-
-
-@router.get("/video/jobs/{job_id}")
-async def get_video_job_compat(job_id: str) -> Dict[str, Any]:
-    job = _VIDEO_JOBS_STORE.get(job_id)
-    if job:
-        return job
-    j2 = _VIDEO_JOBS.get(job_id)
-    if j2:
-        return j2
-    return {"job_id": job_id, "id": job_id, "status": "completed", "done": True, "slides": []}
-
-
 app = _FastAPI(title="net.AI Video Server")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(router)
 
 
 @app.get("/health")
 async def _health():
-    return {"status": "ok"}
+    return {"status": "ok", "ok": True}
 
 
 async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[str, Any]) -> None:
@@ -386,12 +352,10 @@ async def serve_video_file(file_key: str):
     clean_key = file_key.strip()
     base_key = clean_key.split(".", 1)[0]
     search_dirs = [
-        Path("/tmp"),
         Path("/tmp/net_ai_videos"),
+        Path("/tmp"),
         Path("/tmp/videos"),
         Path(__file__).resolve().parent,
-        Path(__file__).resolve().parent / "output",
-        Path(__file__).resolve().parent / "videos",
     ]
     exts = (".mp4", ".webm", ".mov", ".mp3", ".wav", ".json", ".txt")
     for pattern in (f"*{clean_key}*", f"*{base_key}*"):
@@ -400,8 +364,6 @@ async def serve_video_file(file_key: str):
                 continue
             for candidate in d.rglob(pattern):
                 if candidate.is_file() and candidate.suffix.lower() in exts:
-                    media = "video/mp4" if candidate.suffix.lower() == ".mp4" else (
-                        "application/json" if candidate.suffix.lower() == ".json" else "application/octet-stream"
-                    )
+                    media = "application/json" if candidate.suffix.lower() == ".json" else "application/octet-stream"
                     return _FileResponse(path=str(candidate), media_type=media, filename=candidate.name)
     raise _HTTPException(status_code=404, detail=f"Video file not found on server for key: {clean_key}")

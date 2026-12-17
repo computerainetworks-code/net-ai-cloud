@@ -688,11 +688,17 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
         for idx, q_obj in enumerate(out_q, start=1):
             q_obj["id"] = idx
             q_obj["difficulty"] = diff_raw
-            cls_ch = _classify_question_strict(q_obj)
-            if cls_ch is not None and (not chapters_list or cls_ch in chapters_list):
-                q_obj["chapter"] = cls_ch
-            elif chapters_list and int(_to_int_safe(q_obj.get("chapter"), 0)) not in chapters_list:
-                q_obj["chapter"] = chapters_list[0]
+            orig_ch = int(_to_int_safe(q_obj.get("chapter"), 0))
+            if chapters_list:
+                if orig_ch in chapters_list:
+                    q_obj["chapter"] = orig_ch
+                else:
+                    cls_ch = _classify_question_strict(q_obj)
+                    q_obj["chapter"] = cls_ch if (cls_ch in chapters_list) else chapters_list[0]
+            else:
+                if not (1 <= orig_ch <= 6):
+                    cls_ch = _classify_question_strict(q_obj)
+                    q_obj["chapter"] = cls_ch if cls_ch is not None else 1
 
         return {
             "ok": True,
