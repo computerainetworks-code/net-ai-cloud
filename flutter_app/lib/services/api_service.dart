@@ -53,14 +53,31 @@ class VideoApi {
     Duration maxWait = const Duration(minutes: 10),
   }) async {
     // First call can be slow: Render free servers need ~30-60s to wake up.
-    final start = await http
+    String baseUrl = kVideoWorkerUrl;
+    var start = await http
         .post(
-          Uri.parse('$kVideoWorkerUrl/video/jobs'),
+          Uri.parse('$baseUrl/video/jobs'),
           headers: _headers,
           body: jsonEncode({'topic': topic, 'lang': isArabic ? 'ar' : 'en'}),
         )
         .timeout(const Duration(seconds: 120));
-    if (start.statusCode != 200) throw VideoApiException(_detail(start));
+    if (start.statusCode == 404 && kChatBackendUrl != kVideoWorkerUrl) {
+      baseUrl = kChatBackendUrl;
+      start = await http
+          .post(
+            Uri.parse('$baseUrl/video/jobs'),
+            headers: _headers,
+            body: jsonEncode({'topic': topic, 'lang': isArabic ? 'ar' : 'en'}),
+          )
+          .timeout(const Duration(seconds: 120));
+    }
+    if (start.statusCode != 200) {
+      final errMsg = _detail(start);
+      if (start.statusCode == 404) {
+        throw VideoApiException('Video endpoint not found (404). Check VIDEO_URL or start video_server.');
+      }
+      throw VideoApiException(errMsg);
+    }
 
     final first = jsonDecode(utf8.decode(start.bodyBytes)) as Map<String, dynamic>;
     String? downloadUrl = first['download_url']?.toString();

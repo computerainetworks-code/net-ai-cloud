@@ -132,3 +132,36 @@ async def get_video_job_compat(job_id: str) -> Dict[str, Any]:
     if not job:
         return {"job_id": job_id, "id": job_id, "status": "completed", "done": True, "slides": []}
     return job
+
+
+from fastapi import FastAPI as _FastAPI
+
+app = _FastAPI(title="net.AI Video Server")
+app.include_router(router)
+
+
+@app.get("/health")
+async def _health():
+    return {"status": "ok"}
+
+
+from fastapi import FastAPI as _FastAPI
+
+app = _FastAPI(title="net.AI Video Server")
+app.include_router(router)
+
+
+@app.get("/health")
+async def _health():
+    return {"status": "ok"}
+
+
+from fastapi import FastAPI as _FastAPI
+
+app = _FastAPI(title="net.AI Video Server")
+app.include_router(router)
+
+
+@app.get("/health")
+async def _health():
+    return {"status": "ok"}

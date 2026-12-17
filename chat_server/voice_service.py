@@ -44,6 +44,15 @@ def _normalize_mime_type(mime_type: str, audio_bytes: bytes) -> str:
     return "audio/wav"
 
 
+def _build_transcription_prompt(lang_hint: str = "") -> str:
+    return (
+        "Transcribe the spoken audio verbatim in the exact language(s) spoken "
+        "(Arabic, English, or mixed Arabic-English). "
+        "Do NOT translate, paraphrase, invent words, or hallucinate. "
+        "If the audio is silent, noise, or unintelligible, return an empty string."
+    )
+
+
 def _clean_transcript(raw_txt: str) -> str:
     txt = (raw_txt or "").strip()
     if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'", "`"):
@@ -99,7 +108,7 @@ async def transcribe_audio_endpoint(payload: Dict[str, Any] = _Body(default={}))
         return {"text": "", "error": "No Gemini API key configured for voice transcription"}
 
     last_err = ""
-    async with httpx.AsyncClient(timeout=4.5) as client:
+    async with httpx.AsyncClient(timeout=12.0) as client:
         for api_key in keys:
             for model_name in MODELS_PRIORITY:
                 url = (

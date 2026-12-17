@@ -1292,6 +1292,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   final stt.SpeechToText _speech = stt.SpeechToText();
   final AudioRecorder _audioRecorder = AudioRecorder();
     Timer? _micAmpTimer;
+  Timer? _maxVoiceRecordTimer;
+  static const Duration _maxVoiceDuration = Duration(minutes: 3);
   String? _activeRecordPath;
   bool _nativeSttAvailable = false;
   String _liveSpokenText = '';
@@ -1375,6 +1377,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   int _unchangedAmpTicks = 0;
 
   void _startMicAmplitudeMonitor() {
+    _maxVoiceRecordTimer?.cancel();
+    _maxVoiceRecordTimer = null;
     _stopMicAmplitudeMonitor();
     _lastAmpDb = null;
     _unchangedAmpTicks = 0;
@@ -1635,6 +1639,22 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         ),
         path: tmpPath,
       );
+      _maxVoiceRecordTimer?.cancel();
+      _maxVoiceRecordTimer = Timer(_maxVoiceDuration, () async {
+        if (!mounted || !_isRecordingVoice) return;
+        final spokenText = await _stopMicAndTranscribe();
+        if (!mounted) return;
+        if (spokenText.isNotEmpty) {
+          final current = _msgController.text.trim();
+          _msgController.text = current.isEmpty ? spokenText : '$current $spokenText';
+        }
+        _showAlertBox(
+          _t(
+            'مسموح بحد أقصى 3 دقائق تفريغ صوتي لكل رسالة. تم إيقاف التسجيل وإرسال المقطع.',
+            'Maximum 3 minutes of voice transcription allowed per message. Recording stopped and sent.',
+          ),
+        );
+      });
       _activeRecordPath = tmpPath;
 
       if (mounted) {
@@ -1712,12 +1732,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           if (mounted) setState(() => _isTranscribing = true);
           var text = await VoiceApi.transcribeWav(recPath, isArabic: widget.isArabic);
           text = _polishVoiceTranscript(text, isArabic: widget.isArabic);
-          if (text.trim().isEmpty && Platform.isLinux) {
-            text = await _transcribeLocallyWithWhisper(recPath).timeout(
-              const Duration(seconds: 30),
-              onTimeout: () => '',
-            );
-          }
           if (mounted) setState(() => _isTranscribing = false);
           try {
             await f.delete();
