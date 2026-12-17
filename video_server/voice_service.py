@@ -1,4 +1,5 @@
 import base64
+import re
 from typing import Any, Dict, List
 
 import httpx
@@ -11,8 +12,12 @@ router = APIRouter()
 MODELS_PRIORITY = (
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-flash-latest",
 )
+
+_HALLUCINATION_EXACT = {
+    "hello", "hello.", "hello!", "hi", "hi.",
+    "thank you", "thank you.", "thanks", "thanks.", "you", "bye", "bye.",
+}
 
 
 def _normalize_mime_type(mime_type: str, audio_bytes: bytes) -> str:
@@ -39,11 +44,21 @@ def _normalize_mime_type(mime_type: str, audio_bytes: bytes) -> str:
     return "audio/wav"
 
 
+def _clean_transcript(raw_txt: str) -> str:
+    txt = (raw_txt or "").strip()
+    if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ('"', "'", "`"):
+        txt = txt[1:-1].strip()
+    txt = re.sub(r"\s+", " ", txt).strip()
+    low = txt.lower()
+    if low in _HALLUCINATION_EXACT or re.fullmatch(r"(hello[\s,!.]*){2,}", low, re.IGNORECASE):
+        return ""
+    return txt
+
+
 @router.post("/transcribe")
 async def transcribe_audio_endpoint(payload: Dict[str, Any] = _Body(default={})) -> Dict[str, Any]:
     data = payload if isinstance(payload, dict) else {}
     b64_str = str(data.get("audio_base64") or "").strip()
-    lang = str(data.get("lang") or "ar").strip().lower()
     raw_mime = str(data.get("mime_type") or "audio/wav").strip()
 
     if not b64_str:
@@ -62,27 +77,29 @@ async def transcribe_audio_endpoint(payload: Dict[str, Any] = _Body(default={}))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid base64 audio: {exc}")
 
-    if len(audio_bytes) < 500:
+    if len(audio_bytes) < 800:
         return {"text": "", "error": "audio_too_short_or_silent"}
 
     mime_type = _normalize_mime_type(raw_mime, audio_bytes)
     encoded_audio = base64.b64encode(audio_bytes).decode("ascii")
 
-    is_ar = lang.startswith("ar")
-    lang_hint = (
-        "Transcribe the spoken audio accurately in Arabic (keep English networking terms like TCP, UDP, IP, DNS, HTTP, router, packet, subnet as spoken). "
-        "Return ONLY the transcribed text without extra notes or quotes."
-        if is_ar
-        else "Transcribe the spoken audio accurately in English (keep Arabic or technical terms if spoken). "
-        "Return ONLY the transcribed text without extra notes or quotes."
+    prompt_text = (
+        "You are a fast, accurate speech-to-text transcriber for Computer Networks (NES 312).\n"
+        "The speaker may speak Arabic, English, or mix Arabic and English in the same sentence "
+        "(e.g., Arabic words with English networking terms like TCP, UDP, IP, DNS, subnet, router, packet, RTT, window, "
+        "or English sentences with Arabic words).\n"
+        "Rules:\n"
+        "1) Transcribe EXACTLY what was spoken in the spoken language(s). Do NOT translate between Arabic and English.\n"
+        "2) If the audio is silent, noise, or unclear, return empty text (never output 'hello' or filler words).\n"
+        "3) Output ONLY the transcript text without quotes or commentary."
     )
 
-    keys: List[str] = _ordered_voice_gemini_keys() or []
+    keys: List[str] = (_ordered_voice_gemini_keys() or [])[:4]
     if not keys:
         return {"text": "", "error": "No Gemini API key configured for voice transcription"}
 
     last_err = ""
-    async with httpx.AsyncClient(timeout=8.0) as client:
+    async with httpx.AsyncClient(timeout=4.5) as client:
         for api_key in keys:
             for model_name in MODELS_PRIORITY:
                 url = (
@@ -94,7 +111,7 @@ async def transcribe_audio_endpoint(payload: Dict[str, Any] = _Body(default={}))
                         {
                             "role": "user",
                             "parts": [
-                                {"text": lang_hint},
+                                {"text": prompt_text},
                                 {"inlineData": {"mimeType": mime_type, "data": encoded_audio}},
                             ],
                         }
@@ -106,6 +123,9 @@ async def transcribe_audio_endpoint(payload: Dict[str, Any] = _Body(default={}))
                 }
                 try:
                     resp = await client.post(url, json=body)
+                    if resp.status_code == 429:
+                        last_err = f"{model_name} HTTP 429"
+                        break
                     if resp.status_code != 200:
                         last_err = f"{model_name} HTTP {resp.status_code}"
                         continue
@@ -117,15 +137,14 @@ async def transcribe_audio_endpoint(payload: Dict[str, Any] = _Body(default={}))
                         continue
 
                     parts = ((cands[0].get("content") or {}).get("parts") or [])
-                    transcript = " ".join(
+                    raw_transcript = " ".join(
                         str(p.get("text") or "").strip()
                         for p in parts
                         if isinstance(p, dict) and str(p.get("text") or "").strip()
                     ).strip()
 
+                    transcript = _clean_transcript(raw_transcript)
                     if transcript:
-                        if len(transcript) >= 2 and transcript[0] == transcript[-1] and transcript[0] in ('"', "'"):
-                            transcript = transcript[1:-1].strip()
                         return {
                             "text": transcript,
                             "provider": "gemini",

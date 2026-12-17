@@ -77,6 +77,81 @@ def _build_nes312_chapter_slots(count: int, chapters_pool: list[int]) -> list[in
     return slots[:count]
 
 
+
+_NOISE_PREFIX_RE = re.compile(
+    r"^(?:Variant|Applied Check|Protocol Scenario|Challenging Case|Edge-Case Analysis|Multi-Factor Evaluation|Bottleneck\s*&\s*Trade-off Check)\s*(?:\([^)]*\))?\s*:\s*",
+    re.IGNORECASE,
+)
+_NOISE_SUFFIX_RE = re.compile(
+    r"(?:\s*\[Ch\.?\s*\d+\s*#\d+\]|\s*\(Set\s*\d+\))+$",
+    re.IGNORECASE,
+)
+
+def _clean_nes312_quiz_text(text: str) -> str:
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    prev = None
+    while prev != s:
+        prev = s
+        s = _NOISE_PREFIX_RE.sub("", s).strip()
+        s = _NOISE_SUFFIX_RE.sub("", s).strip()
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+
+def _build_smart_mcq_options(question_text: str, answer_text: str, raw_options: list[str]) -> list[str]:
+    ans = _clean_nes312_quiz_text(answer_text)
+    q_low = (question_text or "").lower()
+
+    cleaned_raw: list[str] = []
+    for opt in (raw_options or []):
+        co = _clean_nes312_quiz_text(str(opt or ""))
+        if co and co not in cleaned_raw:
+            cleaned_raw.append(co)
+
+    distractors: list[str] = []
+    if any(k in q_low for k in ("cwnd", "ssthresh", "mss", "rtt", "window", "throughput", "delay", "queue", "hop", "prefix", "/2", "/3")):
+        distractors = [
+            "Doubles every RTT regardless of packet loss or buffer overflow.",
+            "Remains fixed at 1 segment regardless of link bandwidth or RTT.",
+            "Drops to zero after every successful ACK without retransmission.",
+        ]
+    elif any(k in q_low for k in ("tcp", "udp", "ack", "syn", "fin", "congestion", "flow control")):
+        distractors = [
+            "UDP guarantees ordered delivery and congestion window halving on loss.",
+            "TCP disables sequence numbers and flow control when buffers are full.",
+            "ACK numbers always echo the sender's physical MAC address.",
+        ]
+    elif any(k in q_low for k in ("dns", "http", "dhcp", "arp", "mac", "ip", "cidr", "subnet", "routing", "ospf", "rip", "bgp", "vlan")):
+        distractors = [
+            "ARP resolves domain names into public IPv6 prefixes across autonomous systems.",
+            "Switches forward frames by modifying IP TTL values at Layer 3.",
+            "RIP uses link bandwidth in Mbps as its metric with infinity set at 64.",
+        ]
+    else:
+        distractors = [
+            "It eliminates queuing and propagation delays across all network links.",
+            "It operates exclusively at Layer 1 without parsing protocol headers.",
+            "It replaces routing and transport reliability with static cable length.",
+        ]
+
+    ordered: list[str] = []
+    if ans:
+        ordered.append(ans)
+    for item in cleaned_raw + distractors:
+        if item and item not in ordered:
+            ordered.append(item)
+        if len(ordered) == 4:
+            break
+
+    while len(ordered) < 4:
+        ordered.append(f"None of the above networking mechanisms ({len(ordered)}).")
+
+    return ordered[:4]
+
+
 def _extract_quiz_questions_robust(raw_text: str) -> list[dict[str, Any]]:
     if not raw_text or not isinstance(raw_text, str):
         return []
@@ -287,29 +362,18 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
             elif qt not in ("mcq", "solve"):
                 qt = "mcq"
 
-            q_text = str(raw_item.get("question") or "").strip()
+            q_text = _clean_nes312_quiz_text(str(raw_item.get("question") or ""))
             opts_raw = raw_item.get("options") if isinstance(raw_item.get("options"), list) else []
-            opts = [str(o).strip() for o in opts_raw if str(o).strip()]
-            ans_text = str(raw_item.get("answer") or "").strip()
-            exp_text = str(raw_item.get("explanation") or "").strip()
+            opts = [_clean_nes312_quiz_text(str(o)) for o in opts_raw if _clean_nes312_quiz_text(str(o))]
+            ans_text = _clean_nes312_quiz_text(str(raw_item.get("answer") or ""))
+            exp_text = _clean_nes312_quiz_text(str(raw_item.get("explanation") or ""))
 
             if qt == "mcq":
-                if len(opts) < 4:
-                    base_opts = opts[:]
-                    fallback_opts = [
-                        ans_text or "Queueing delay increases nonlinearly",
-                        "Transmission delay is always zero",
-                        "Propagation delay depends only on packet size",
-                        "TCP congestion window never decreases on loss",
-                    ]
-                    for fo in fallback_opts:
-                        if fo and fo not in base_opts:
-                            base_opts.append(fo)
-                        if len(base_opts) == 4:
-                            break
-                    opts = base_opts[:4]
-                if not ans_text or ans_text not in opts:
-                    ans_text = opts[0]
+                if not ans_text:
+                    ans_text = opts[0] if opts else "Queueing delay increases nonlinearly as traffic intensity approaches 1."
+                opts = _build_smart_mcq_options(q_text, ans_text, opts)
+                if ans_text not in opts:
+                    opts[0] = ans_text
             else:
                 opts = []
                 if not ans_text:
@@ -360,11 +424,10 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                     if round_num == 0 and len(out) < len(adjusted_seeds):
                         cand_text = base_text
                     else:
-                        pfx = prefixes[(round_num + idx_c) % len(prefixes)]
-                        cand_text = f"{pfx}{base_text} [Ch.{ch_target} #{round_num + 1}]"
+                        cand_text = _clean_nes312_quiz_text(base_text)
                     norm_key = cand_text.lower()
                     if norm_key in seen_q:
-                        cand_text = f"{cand_text} (Set {len(out) + 1})"
+                        cand_text = f"{_clean_nes312_quiz_text(base_text)} — Case {len(out) + 1}"
                         norm_key = cand_text.lower()
                     seen_q.add(norm_key)
                     cloned = dict(base_q)

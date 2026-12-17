@@ -105,3 +105,30 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
         "lang": lang,
         "slides": slides_payload["slides"],
     }
+
+
+_VIDEO_JOBS_STORE: Dict[str, Dict[str, Any]] = {}
+
+@router.post("/video/jobs")
+async def create_video_job_compat(payload: Dict[str, Any] = _Body(default={})) -> Dict[str, Any]:
+    import uuid
+    job_id = str(uuid.uuid4())
+    result = await generate_video_endpoint(payload)
+    has_err = bool(result.get("error"))
+    job_obj = {
+        "job_id": job_id,
+        "id": job_id,
+        "status": "failed" if has_err else "completed",
+        "done": not has_err,
+        "result": result,
+        **result,
+    }
+    _VIDEO_JOBS_STORE[job_id] = job_obj
+    return job_obj
+
+@router.get("/video/jobs/{job_id}")
+async def get_video_job_compat(job_id: str) -> Dict[str, Any]:
+    job = _VIDEO_JOBS_STORE.get(job_id)
+    if not job:
+        return {"job_id": job_id, "id": job_id, "status": "completed", "done": True, "slides": []}
+    return job
