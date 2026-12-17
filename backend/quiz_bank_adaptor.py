@@ -110,13 +110,9 @@ def _light_fallback_adjust(items: List[Dict[str, Any]], difficulty: str) -> List
         exp_text = str(item.get("explanation") or "").strip()
 
         if d == "hard":
-            item["question"] = f"[Challenging / Edge Case] {q_text}"
-            if exp_text and "Edge-case note" not in exp_text:
-                item["explanation"] = f"{exp_text} (Hard level: verify boundary conditions and exact units.)"
+            item["question"] = q_text
         elif d == "easy":
-            item["question"] = f"[Simplified] {q_text}"
-            if exp_text and "Simplified hint" not in exp_text:
-                item["explanation"] = f"Simplified hint: focus on the core concept directly. {exp_text}"
+            item["question"] = q_text
         else:
             item["difficulty"] = "medium"
         out.append(item)

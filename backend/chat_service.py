@@ -1,0 +1,460 @@
+import asyncio
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Body as _Body, HTTPException
+from pydantic import BaseModel, Field
+
+router = APIRouter()
+
+from common_keys import _ordered_chat_gemini_keys, _ordered_quiz_gemini_keys, _ordered_voice_gemini_keys  # noqa: F401
+
+class _MermaidDiagramReq(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=6000)
+    explanation: str = Field(default="", max_length=8000)
+    explicit_request: bool = Field(default=False)
+    lang: str = Field(default="ar")
+
+
+def _needs_nes312_diagram(prompt: str, explanation: str, explicit_request: bool) -> bool:
+    if explicit_request:
+        return True
+    combined = f"{prompt} {explanation}".lower()
+    explicit_kw = ("diagram", "mermaid", "draw", "chart", "topology", "مخطط", "ارسم", "رسم")
+    if any(k in combined for k in explicit_kw):
+        return True
+    concept_kw = (
+        "handshake", "3-way", "three-way", "subnet", "cidr", "mask", "routing",
+        "router", "switch", "ospf", "bgp", "rip", "arp", "dns", "dhcp", "nat",
+        "osi", "tcp/ip", "seq", "ack", "window", "congestion", "checksum",
+        "توجيه", "راوتر", "سويتش", "طبقة", "طبقات", "قناع", "شبكة فرعية", "تسلسل"
+    )
+    return any(k in combined for k in concept_kw)
+
+
+def _generate_mermaid_via_groq(prompt: str, explanation: str, lang: str) -> str:
+    groq_key = (os.environ.get("Groq_API_KEY") or os.environ.get("GROQ_API_KEY") or "").strip()
+    if not groq_key:
+        raise RuntimeError("Groq_API_KEY is missing in environment.")
+    model_name = (os.environ.get("GROQ_MERMAID_MODEL") or os.environ.get("GROQ_MODEL") or "qwen/qwen3.8-27b").strip()
+
+    sys_msg = (
+        "You are a Computer Networks (NES 312) diagram generator using Groq.\n"
+        "Output ONLY a single ```mermaid ... ``` block (no prose before or after).\n"
+        "CRITICAL RULES:\n"
+        "1) Stay strictly within Computer Networks (NES 312) concepts.\n"
+        "2) Preserve EVERY number, IPv4/IPv6 address, CIDR prefix (/24, /26, etc.), subnet mask, port, "
+        "Seq/Ack number, delay, and metric from the user's question/explanation with 100% accuracy. "
+        "Never invent or replace numbers/IPs when specific values are given.\n"
+        "3) Use valid sequenceDiagram or flowchart TB/LR syntax with clean labels."
+    )
+    user_msg = (
+        f"Language: {lang}\n"
+        f"User question / request:\n{prompt.strip()}\n\n"
+        f"Explanation context:\n{explanation.strip()}"
+    )
+
+    body = json.dumps({
+        "model": model_name,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": user_msg},
+        ],
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {groq_key}",
+            "User-Agent": "Mozilla/5.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace") if e.fp else str(e)
+        raise RuntimeError(f"Groq HTTP {e.code}: {detail[:300]}") from e
+
+    parsed = json.loads(raw)
+    content = (
+        parsed.get("choices", [{}])[0]
+        .get("message", {})
+        .get("content", "")
+        .strip()
+    )
+    if not content:
+        raise RuntimeError("Empty Mermaid response from Groq.")
+
+    m = re.search(r"```mermaid\s*([\s\S]*?)```", content, re.IGNORECASE)
+    inner = (m.group(1) if m else content).replace("```mermaid", "").replace("```", "").strip()
+    return f"```mermaid\n{inner}\n```"
+
+
+@router.post("/diagram/mermaid")
+async def generate_mermaid_endpoint(req: _MermaidDiagramReq) -> dict[str, Any]:
+    if not _needs_nes312_diagram(req.prompt, req.explanation, req.explicit_request):
+        return {"needed": False, "mermaid": ""}
+    try:
+        mermaid_block = await asyncio.to_thread(_generate_mermaid_via_groq, req.prompt, req.explanation, req.lang)
+        return {"needed": True, "mermaid": mermaid_block}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+class _AskChatReq(BaseModel):
+    model_config = {"extra": "allow"}
+    prompt: Any = Field(default="")
+    message: Any = Field(default="")
+    question: Any = Field(default="")
+    text: Any = Field(default="")
+    history: Any = Field(default_factory=list)
+    lang: Any = Field(default="en")
+    image_base64: Any = Field(default="")
+    image_mime_type: Any = Field(default="image/jpeg")
+    images: Any = Field(default_factory=list)
+
+
+def _extract_image_parts(req: Any) -> list[dict[str, str]]:
+    parts: list[dict[str, str]] = []
+    def _clean_b64(raw: str) -> str:
+        s = str(raw or "").strip()
+        if "," in s and s.lower().startswith("data:"):
+            s = s.split(",", 1)[1].strip()
+        return s
+
+    single_b64 = _clean_b64(getattr(req, "image_base64", "") or "")
+    single_mime = str(getattr(req, "image_mime_type", "") or "image/jpeg").strip() or "image/jpeg"
+    if single_b64:
+        parts.append({"data": single_b64, "mime_type": single_mime})
+
+    imgs = getattr(req, "images", None)
+    if isinstance(imgs, list):
+        for item in imgs:
+            if isinstance(item, dict):
+                b = _clean_b64(item.get("data") or item.get("base64") or item.get("image_base64") or "")
+                m = str(item.get("mime_type") or item.get("mime") or "image/jpeg").strip() or "image/jpeg"
+                if b:
+                    parts.append({"data": b, "mime_type": m})
+            elif isinstance(item, str):
+                b = _clean_b64(item)
+                if b:
+                    parts.append({"data": b, "mime_type": "image/jpeg"})
+    return parts
+
+
+def _call_gemini_chat(
+    messages: list[dict[str, Any]],
+    system_instruction: str,
+    image_parts: list[dict[str, str]] | None = None,
+) -> str:
+    import urllib.request
+    import urllib.error
+    import json as _json
+
+    keys = _ordered_chat_gemini_keys()
+    if not keys:
+        raise RuntimeError("No Gemini/Google API keys found for chat.")
+
+    primary_model = (
+        os.environ.get("GEMINI_CHAT_MODEL")
+        or os.environ.get("GEMINI_MODEL")
+        or "gemini-flash-lite-latest"
+    ).strip()
+
+    models: list[str] = []
+    for m in (primary_model, "gemini-3.5-flash-lite"):
+        if m and m not in models:
+            models.append(m)
+
+    contents: list[dict[str, Any]] = []
+    for m in messages:
+        role = str(m.get("role") or "user").strip().lower()
+        txt = str(m.get("content") or "").strip()
+        if not txt:
+            continue
+        gem_role = "model" if role in ("assistant", "model") else "user"
+        contents.append({"role": gem_role, "parts": [{"text": txt}]})
+
+    if image_parts:
+        extra_parts: list[dict[str, Any]] = []
+        for img in image_parts:
+            b64 = str(img.get("data") or "").strip()
+            mime = str(img.get("mime_type") or "image/jpeg").strip() or "image/jpeg"
+            if b64:
+                extra_parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+        if extra_parts:
+            if contents and contents[-1]["role"] == "user":
+                contents[-1]["parts"].extend(extra_parts)
+            else:
+                contents.append({"role": "user", "parts": extra_parts})
+
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": "Answer strictly within Computer Networks (NES 312)."}]}]
+
+    last_err: Exception | None = None
+
+    for api_key in keys:
+        for model_name in models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            payload = {
+                "system_instruction": {"parts": [{"text": system_instruction}]},
+                "contents": contents,
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 900},
+            }
+            req_obj = urllib.request.Request(
+                url,
+                data=_json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req_obj, timeout=7) as resp:
+                    body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    cands = body.get("candidates") or []
+                    if cands:
+                        parts = ((cands[0].get("content") or {}).get("parts") or [])
+                        texts = [str(p.get("text") or "").strip() for p in parts if isinstance(p, dict) and p.get("text")]
+                        joined = "\n".join([t for t in texts if t]).strip()
+                        if joined:
+                            return joined
+            except urllib.error.HTTPError as he:
+                err_txt = ""
+                try:
+                    err_txt = he.read().decode("utf-8", errors="ignore")[:160]
+                except Exception:
+                    pass
+                last_err = RuntimeError(f"Gemini HTTP {he.code} ({model_name}): {err_txt}")
+                continue
+            except Exception as exc:
+                last_err = exc
+                continue
+
+    raise (last_err or RuntimeError("All chat Gemini keys/models failed."))
+
+
+def _call_groq_chat(
+    messages: list[dict[str, Any]],
+    temperature: float = 0.2,
+    max_tokens: int = 1100,
+) -> str:
+    keys: list[str] = []
+    try:
+        from ai_keys_manager import get_active_groq_keys  # type: ignore
+        for k in (get_active_groq_keys() or []):
+            ks = str(k or "").strip()
+            if ks and ks not in keys:
+                keys.append(ks)
+    except Exception:
+        pass
+    for k_name, v in os.environ.items():
+        if k_name.upper().startswith("GROQ_API_KEY"):
+            for part in str(v or "").replace(",", " ").split():
+                p = part.strip().strip('"').strip("'")
+                if p and p not in keys:
+                    keys.append(p)
+    if not keys:
+        raise RuntimeError("No GROQ_API_KEY found.")
+
+    norm_msgs: list[dict[str, str]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user").strip().lower()
+        if role not in ("system", "user", "assistant"):
+            role = "assistant" if role in ("model", "bot", "ai") else "user"
+        txt = str(m.get("content") or "").strip()
+        if txt:
+            norm_msgs.append({"role": role, "content": txt})
+
+    import urllib.request
+    import urllib.error
+    import json as _json
+
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    last_err: Exception | None = None
+    for api_key in keys:
+        for model_name in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            payload = {
+                "model": model_name,
+                "messages": norm_msgs,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            req_obj = urllib.request.Request(
+                url,
+                data=_json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req_obj, timeout=11) as resp:
+                    body = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    choices = body.get("choices") or []
+                    if choices:
+                        txt = str(((choices[0].get("message") or {}).get("content")) or "").strip()
+                        if txt:
+                            return txt
+            except urllib.error.HTTPError as he:
+                last_err = RuntimeError(f"Groq HTTP {he.code} ({model_name})")
+                if he.code == 404:
+                    continue
+                break
+            except Exception as exc:
+                last_err = exc
+                break
+    raise (last_err or RuntimeError("All Groq keys failed."))
+
+
+def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
+    parts: list[str] = []
+    if explicit_ctx and explicit_ctx.strip():
+        parts.append(explicit_ctx.strip()[:2500])
+
+    api_key = os.environ.get("PINECONE_API_KEY", "").strip()
+    index_name = os.environ.get("PINECONE_INDEX_NAME", "").strip()
+    if api_key and index_name and query.strip():
+        try:
+            from pinecone import Pinecone  # type: ignore
+            pc = Pinecone(api_key=api_key)
+            idx = pc.Index(index_name)
+            # Query via inference embedding if supported by index/client
+            try:
+                emb = pc.inference.embed(
+                    model="llama-text-embed-v2",
+                    inputs=[query[:800]],
+                    parameters={"input_type": "query"},
+                )
+                vec = emb[0]["values"] if emb and len(emb) > 0 else None
+                if vec:
+                    res = idx.query(vector=vec, top_k=3, include_metadata=True)
+                    matches = getattr(res, "matches", None) or (res.get("matches") if isinstance(res, dict) else []) or []
+                    for m in matches:
+                        meta = getattr(m, "metadata", None) or (m.get("metadata") if isinstance(m, dict) else {}) or {}
+                        txt = str(meta.get("text") or meta.get("chunk") or meta.get("content") or "").strip()
+                        if txt:
+                            parts.append(txt[:900])
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    combined = "\n---\n".join(p for p in parts if p)
+    return combined[:3500]
+
+
+def _extract_mermaid_block(text: str) -> str:
+    m = re.search(r"```mermaid\s*(.*?)```", text or "", flags=re.DOTALL | re.IGNORECASE)
+    return m.group(1).strip() if m else ""
+
+
+
+@router.post("/ask")
+async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
+    extra_data = req.model_dump() if hasattr(req, "model_dump") else {}
+    user_q = (
+        str(req.prompt or "")
+        or str(req.message or "")
+        or str(req.question or "")
+        or str(req.text or "")
+        or str(extra_data.get("query") or extra_data.get("input") or "")
+    ).strip()
+
+    img_parts = _extract_image_parts(req)
+    if not user_q and not img_parts:
+        raise HTTPException(status_code=400, detail="Empty prompt and no image provided.")
+    if not user_q and img_parts:
+        user_q = "Analyze this network diagram or question strictly within Computer Networks (NES 312)."
+
+    low_q = user_q.lower()
+    explicit_diagram = any(
+        k in low_q
+        for k in ("مخطط", "ارسم", "رسم", "diagram", "mermaid", "draw", "chart", "topology", "handshake")
+    )
+    direct_solve = any(
+        k in low_q
+        for k in ("حل لي", "حلها", "اعطني الحل", "الجواب النهائي", "solve directly", "give me the final answer")
+    )
+
+    sys_prompt = (
+        "You are net.AI, a strict teaching assistant exclusively for Computer Networks (NES 312).\n"
+        "- STRICT SCOPE RULE: Answer ONLY topics belonging to Computer Networks (NES 312). "
+        "If a question is outside Computer Networks (NES 312), politely decline answering from outside the course material.\n"
+        "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
+        "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
+        "- When an image is provided, inspect all text, IPs, masks, arrows, and labels carefully before answering.\n"
+        "- Include a ```mermaid ... ``` diagram ONLY when explicitly requested OR when a real network diagram genuinely clarifies the NES 312 explanation.\n""- When generating a diagram: (1) Use ONLY the exact numbers and facts from the question or NES 312 slide context without inventing extra numbers. (2) NEVER use rect, rgb(...), autonumber, alt, loop, or actor; declare ONLY participant Client and participant Server (never add a third participant or hyphenated name like Server- or Client-). Use clean arrows (->>, -->>, -x) and blank lines between steps."
+    )
+
+    msgs: list[dict[str, Any]] = []
+    raw_hist = req.history if isinstance(req.history, list) else []
+    for item in raw_hist[-8:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or item.get("sender") or "").strip().lower()
+        txt = str(item.get("content") or item.get("text") or item.get("message") or "").strip()
+        if not txt:
+            continue
+        norm_role = "assistant" if role in ("assistant", "model", "bot", "ai") else "user"
+        msgs.append({"role": norm_role, "content": txt[:2000]})
+
+    mode_note = "User requested direct answer." if direct_solve else "Use Socratic guidance unless direct answer requested."
+    diag_note = "User explicitly requested a diagram." if explicit_diagram else "Include a ```mermaid ... ``` block ONLY if genuinely helpful for NES 312."
+    slide_ctx = _retrieve_nes312_context(user_q, str(extra_data.get("context") or extra_data.get("slide_context") or ""))
+    ctx_block = f"\n\n[NES 312 Slide / Problem Context]:\n{slide_ctx}" if slide_ctx else ""
+    msgs.append({"role": "user", "content": f"{user_q}{ctx_block}\n\n[{mode_note} {diag_note}]"})
+
+    errors: list[str] = []
+
+    try:
+        reply_text = await asyncio.to_thread(_call_gemini_chat, msgs, sys_prompt, img_parts)
+        if reply_text and str(reply_text).strip():
+            clean_reply = str(reply_text).strip()
+            m_code = _extract_mermaid_block(clean_reply)
+            return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "mermaid": m_code, "has_diagram": bool(m_code), "provider": "gemini"}
+    except Exception as gem_exc:
+        err_s = f"gemini: {gem_exc}"
+        errors.append(err_s)
+        print("[ASK_CHAT_GEMINI_ERR]", err_s)
+
+    try:
+        groq_msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+        for m in msgs:
+            r = str(m.get("role") or "user")
+            t = str(m.get("content") or "").strip()
+            if t:
+                groq_msgs.append({"role": "assistant" if r == "model" else r, "content": t})
+        if img_parts:
+            groq_msgs[-1]["content"] += "\n[Note: Images were attached; answer strictly within NES 312.]"
+        fallback_reply = await asyncio.to_thread(_call_groq_chat, groq_msgs, 0.15)
+        if fallback_reply and str(fallback_reply).strip():
+            clean_reply = str(fallback_reply).strip()
+            return {"ok": True, "reply": clean_reply, "response": clean_reply, "answer": clean_reply, "provider": "groq"}
+    except Exception as groq_exc:
+        err_s = f"groq: {groq_exc}"
+        errors.append(err_s)
+        print("[ASK_CHAT_GROQ_ERR]", err_s)
+
+    short_reason = " | ".join(errors[-2:]) if errors else "No active provider key succeeded"
+    safe_msg = f"AI provider error: {short_reason[:260]}"
+    return {
+        "ok": False,
+        "degraded": True,
+        "reply": safe_msg,
+        "response": safe_msg,
+        "answer": safe_msg,
+        "provider": "none",
+        "errors": errors,
+    }
+
+

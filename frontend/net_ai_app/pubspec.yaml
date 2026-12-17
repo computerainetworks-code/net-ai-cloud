@@ -1,5 +1,5 @@
 name: net_ai_app
-description: "A new Flutter project."
+description: "net.AI - Computer Networks AI assistant (NES 312)"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -32,7 +32,6 @@ dependencies:
   flutter:
     sdk: flutter
   shared_preferences: ^2.3.3
-  material_ui: ^1.1.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
@@ -43,9 +42,9 @@ dependencies:
   media_kit: ^1.1.11
   media_kit_video: ^1.2.5
   media_kit_libs_video: ^1.0.5
-  flutter_vlc_player: ^7.4.4
   speech_to_text: ^7.5.0
   record: ^7.2.0
+  path_provider: ^2.1.5
 dev_dependencies:
   flutter_test:
     sdk: flutter

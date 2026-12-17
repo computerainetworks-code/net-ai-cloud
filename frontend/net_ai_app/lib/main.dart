@@ -11,16 +11,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
-import 'package:flutter_vlc_player/flutter_vlc_player.dart';
+import 'services/api_service.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-const String kChatBackendUrl = 'https://net-ai.onrender.com';
-const String kVideoWorkerUrl = 'https://net-ai.onrender.com';
-const String kDefaultBackendUrl = kChatBackendUrl;
 const int kMaxImagesPerMessage = 3;
 
 void main() {
@@ -1326,7 +1323,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   bool _depsPreparedOnce = false;
   VideoController? _mkVideoController;
   bool _isPreparingVideo = false;
-  VlcPlayerController? _vlcController;
   WebViewController? _inAppWebCtrl;
   Process? _mpvProc;
   double _videoDownloadProgress = 0.0;
@@ -1655,7 +1651,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
           _isSpeakingNow = false;
         });
         _showAlertBox(
-          _t('تعذر بدء التسجيل: \$e', 'Failed to start recording: \$e'),
+          _t('تعذر بدء التسجيل: $e', 'Failed to start recording: $e'),
           isError: true,
         );
       }
@@ -1714,10 +1710,14 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         final len = await f.length();
         if (len > 1024) {
           if (mounted) setState(() => _isTranscribing = true);
-          final text = await _transcribeLocallyWithWhisper(recPath).timeout(
-            const Duration(seconds: 30),
-            onTimeout: () => '',
-          );
+          var text = await VoiceApi.transcribeWav(recPath, isArabic: widget.isArabic);
+          text = _polishVoiceTranscript(text, isArabic: widget.isArabic);
+          if (text.trim().isEmpty && Platform.isLinux) {
+            text = await _transcribeLocallyWithWhisper(recPath).timeout(
+              const Duration(seconds: 30),
+              onTimeout: () => '',
+            );
+          }
           if (mounted) setState(() => _isTranscribing = false);
           try {
             await f.delete();
@@ -1743,7 +1743,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       if (mounted) {
         setState(() => _isTranscribing = false);
         _showAlertBox(
-          _t('خطأ أثناء معالجة الصوت: \$e', 'Audio processing error: \$e'),
+          _t('خطأ أثناء معالجة الصوت: $e', 'Audio processing error: $e'),
           isError: true,
         );
       }
@@ -2379,15 +2379,6 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
     }
 
-    final vlc = _vlcController;
-    _vlcController = null;
-    if (vlc != null) {
-      try {
-        await vlc.stop();
-        await vlc.dispose();
-      } catch (_) {}
-    }
-
     final proc = _mpvProc;
     _mpvProc = null;
     if (proc != null) {
@@ -2567,7 +2558,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       }
 
       MediaKit.ensureInitialized();
-      final player = Player(configuration: const PlayerConfiguration(vo: 'x11'));
+      final player = Player(configuration: PlayerConfiguration(vo: Platform.isLinux ? 'x11' : null));
       final videoCtrl = VideoController(
         player,
         configuration: const VideoControllerConfiguration(
@@ -2945,38 +2936,32 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     setState(() {
       _isGeneratingVideo = true;
       _videoStatusMessage = _t(
-        'جاري التحقق من توفر فيديو جاهز للتحميل...',
-        'Checking if a pre-built video is available to download...',
+        'جاري إرسال الطلب لسيرفر الفيديو...',
+        'Sending the request to the video server...',
       );
     });
 
     try {
-      final dlResp = await http
-          .get(
-            Uri.parse(
-              '$kDefaultBackendUrl/video/download?topic=${Uri.encodeComponent(cleanTopic)}',
-            ),
-          )
-          .timeout(const Duration(seconds: 30));
-
-      if (dlResp.statusCode != 200 || dlResp.bodyBytes.isEmpty) {
-        throw Exception(
-          _t(
-            'توليد الفيديو المباشر متوقف حاليًا ولا يوجد فيديو جاهز للتحميل لهذا الموضوع. يُفضّل حذف الفيديوهات القديمة من فترة لأخرى لتوفير المساحة.',
-            'Live video generation is currently disabled and no ready video is available for this topic. Consider deleting old videos periodically to save space.',
-          ),
-        );
-      }
-
-      final homeDir = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-      final localDir = Directory('$homeDir/.local/share/net_ai/generated_videos');
-      if (!await localDir.exists()) {
-        await localDir.create(recursive: true);
-      }
+      final videoBytes = await VideoApi.generate(
+        cleanTopic,
+        isArabic: widget.isArabic,
+        onStatus: (st) {
+          if (!mounted) return;
+          setState(() {
+            _videoStatusMessage = st == 'queued'
+                ? _t('الطلب بالانتظار في الدور...', 'Waiting in the queue...')
+                : st == 'downloading'
+                    ? _t('جاري تحميل الفيديو...', 'Downloading the video...')
+                    : _t('جاري توليد الفيديو (قد يستغرق دقيقة أو أكثر)...',
+                        'Generating the video (may take a minute or more)...');
+          });
+        },
+      );
+      final localDir = await appVideosDir();
       final safeTopic = cleanTopic.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_');
       final vidId = DateTime.now().millisecondsSinceEpoch.toString();
-      final localFile = File('${localDir.path}/${vidId}_$safeTopic.mp4');
-      await localFile.writeAsBytes(dlResp.bodyBytes);
+      final localFile = File('${localDir.path}${Platform.pathSeparator}${vidId}_$safeTopic.mp4');
+      await localFile.writeAsBytes(videoBytes);
       if (!mounted) return;
       final vidEntry = <String, String>{
         'id': vidId,
@@ -3372,14 +3357,10 @@ void _playSoftAlertChime() {
       try {
         final dlResp = await http.get(Uri.parse(remoteUrl));
         if (dlResp.statusCode == 200 && dlResp.bodyBytes.isNotEmpty) {
-          final homeDir = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-          final localDir = Directory('$homeDir/.local/share/net_ai/generated_videos');
-          if (!await localDir.exists()) {
-            await localDir.create(recursive: true);
-          }
+          final localDir = await appVideosDir();
           final safeId = ((item['id'] ?? item['topic'] ?? 'video').toString())
               .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-          final f = File('${localDir.path}/$safeId.mp4');
+          final f = File('${localDir.path}${Platform.pathSeparator}$safeId.mp4');
           await f.writeAsBytes(dlResp.bodyBytes, flush: true);
           if (await f.exists() && await f.length() > 0) {
             target = f.path;
@@ -3392,7 +3373,7 @@ void _playSoftAlertChime() {
     if (target.isEmpty) return;
     final topic = (item['topic'] ?? 'Generated Video').trim();
     await _stopCurrentVideoPlayback();
-    final player = Player(configuration: const PlayerConfiguration(vo: 'x11'));
+    final player = Player(configuration: PlayerConfiguration(vo: Platform.isLinux ? 'x11' : null));
     final ctrl = VideoController(player);
     setState(() {
       _mkPlayer = player;
