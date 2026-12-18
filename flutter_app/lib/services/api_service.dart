@@ -92,7 +92,7 @@ class VideoApi {
       }
       await Future.delayed(const Duration(seconds: 3));
       final st = await http
-          .get(Uri.parse('$kVideoWorkerUrl/video/jobs/$jobId'), headers: _headers)
+          .get(Uri.parse('$baseUrl/video/jobs/$jobId'), headers: _headers)
           .timeout(const Duration(seconds: 30));
       if (st.statusCode == 404) {
         throw VideoApiException('The video server restarted; please try again');
@@ -112,7 +112,7 @@ class VideoApi {
 
     onStatus?.call('downloading');
     final file = await http
-        .get(Uri.parse('$kVideoWorkerUrl$downloadUrl'))
+        .get(Uri.parse(downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://') ? downloadUrl : '${baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl}${downloadUrl.startsWith('/') ? downloadUrl : '/$downloadUrl'}'))
         .timeout(const Duration(minutes: 5));
     if (file.statusCode != 200 || file.bodyBytes.isEmpty) {
       throw VideoApiException('Could not download the video (${file.statusCode})');

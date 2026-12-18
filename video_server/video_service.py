@@ -128,8 +128,8 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
     lang = str(data.get("lang") or "ar").strip().lower()
     chunk_count = max(2, min(int(data.get("chunk_count") or 3), 3))
 
-    if not topic:
-        return {"error": "topic is required", "slides": []}
+    if not topic or len(topic) < 3 or len(set(topic.replace(" ", ""))) < 3:
+        return {"error": "الموضوع قصير أو غير واضح. اكتب موضوعاً من مادة شبكات الحاسوب (NES 312).", "slides": []}
 
     keys = _get_gemini_keys()
     if not keys:
@@ -145,11 +145,11 @@ async def generate_video_endpoint(payload: Dict[str, Any] = _Body(default={})) -
     is_ar = lang.startswith("ar")
     if is_ar:
         language_instruction = (
-            "Write a short, clear, natural explanation script (total video ~60 to 120 seconds across 3 slides) "
-            "in clear, natural everyday Arabic for a university student (avoid stiff classical Arabic, avoid robotic word dumps, "
-            "and keep technical terms like TCP, UDP, IP, ACK, window, congestion, HTTP, DNS in English). "
-            "Explain the underlying idea clearly so the student understands how and why it works, "
-            "instead of reading slide text or raw chunks verbatim."
+            "Write a sharp, clear explanation script (total video ~60 to 120 seconds across 3 slides) "
+            "in natural everyday spoken Arabic (عامية أردنية/بيضاء مفهومة للطالب الجامعي، بدون فصحى جامدة أو ركاكة). "
+            "Keep technical terms in English AND explain them briefly in Arabic (e.g. TCP Handshake، Congestion Control، Subnetting). "
+            "If the topic contains a problem or question, solve it step by step clearly. "
+            "Explain how and why it works instead of reading slide bullets verbatim."
         )
     else:
         language_instruction = (
@@ -257,7 +257,15 @@ app.include_router(router)
 
 @app.get("/health")
 async def _health():
-    return {"status": "ok", "ok": True}
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    tomorrow = (now + _dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return {
+        "status": "ok",
+        "ok": True,
+        "server_date": now.strftime("%Y-%m-%d"),
+        "reset_at_epoch": int(tomorrow.timestamp()),
+    }
 
 
 async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[str, Any]) -> None:
@@ -283,6 +291,7 @@ async def _run_video_job(job_id: str, topic: str, lang: str, raw_payload: Dict[s
             _persist_video_artifact(job_id, ck, result)
             job["status"] = "completed"
             job["progress"] = 100
+            job["artifact_type"] = "slides_json"
             job["result"] = result
             job["video"] = result
     except Exception as exc:
@@ -357,13 +366,28 @@ async def serve_video_file(file_key: str):
         Path("/tmp/videos"),
         Path(__file__).resolve().parent,
     ]
-    exts = (".mp4", ".webm", ".mov", ".mp3", ".wav", ".json", ".txt")
-    for pattern in (f"*{clean_key}*", f"*{base_key}*"):
-        for d in search_dirs:
-            if not d.exists():
-                continue
-            for candidate in d.rglob(pattern):
-                if candidate.is_file() and candidate.suffix.lower() in exts:
-                    media = "application/json" if candidate.suffix.lower() == ".json" else "application/octet-stream"
-                    return _FileResponse(path=str(candidate), media_type=media, filename=candidate.name)
+    safe_base = "".join(ch for ch in base_key if ch.isalnum() or ch in ("-", "_"))
+    out_dir = Path("/tmp/net_ai_videos").resolve()
+    media_map = {
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".json": "application/json",
+        ".txt": "text/plain",
+    }
+    for d in search_dirs:
+        if not d.exists():
+            continue
+        d_res = d.resolve()
+        for ext in (".mp4", ".webm", ".mov", ".mp3", ".wav", ".json", ".txt"):
+            cand = (d_res / f"{safe_base}{ext}").resolve()
+            if str(cand).startswith(str(d_res)) and cand.is_file():
+                return _FileResponse(path=str(cand), media_type=media_map.get(ext, "application/octet-stream"), filename=cand.name)
+    for pattern in (f"*{clean_key}*", f"*{safe_base}*"):
+        if out_dir.exists():
+            for candidate in out_dir.rglob(pattern):
+                if candidate.is_file() and candidate.suffix.lower() in media_map:
+                    return _FileResponse(path=str(candidate), media_type=media_map[candidate.suffix.lower()], filename=candidate.name)
     raise _HTTPException(status_code=404, detail=f"Video file not found on server for key: {clean_key}")
