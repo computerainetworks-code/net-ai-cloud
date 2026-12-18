@@ -1318,6 +1318,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   int _selectedVideoChapter = 1;
   String? _selectedVideoUrl;
   String? _activeVideoUrl;
+  String? _activeCatalogVideoUrl;
+  String? _catalogVideoUrl;
   WebViewController? _activeWebCtrl;
   bool _webViewSupported = false;
   Player? _mkPlayer;
@@ -3436,7 +3438,7 @@ void _playSoftAlertChime() {
     final deletingSelected = _selectedMyVideoKey == id;
     if (deletingSelected) {
       _selectedMyVideoKey = null;
-      _activeVideoUrl = _catalogVideoUrl ?? _activeCatalogVideoUrl;
+      _activeVideoUrl = _catalogVideoUrl ?? _activeCatalogVideoUrl ?? _activeVideoUrl;
     }
     if (deletingSelected) {
       try {
