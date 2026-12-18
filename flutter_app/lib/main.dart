@@ -1342,6 +1342,13 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   final Map<int, String> _selectedMcqAnswers = {};
   final Set<int> _revealedAnswers = {};
 
+  bool _isPlayableMediaUrl(String? u) {
+    final s = (u ?? '').trim().toLowerCase();
+    if (s.isEmpty) return false;
+    if (s.endsWith('.json')) return false;
+    return s.startsWith('http://') || s.startsWith('https://') || s.startsWith('/') || s.startsWith('file://');
+  }
+
   String _t(String ar, String en) => widget.isArabic ? ar : en;
 
   String? _resolveQuizErrorText() {
@@ -3427,6 +3434,10 @@ void _playSoftAlertChime() {
       }
     }
     final deletingSelected = _selectedMyVideoKey == id;
+    if (deletingSelected) {
+      _selectedMyVideoKey = null;
+      _activeVideoUrl = _catalogVideoUrl ?? _activeCatalogVideoUrl;
+    }
     if (deletingSelected) {
       try {
         await _mkPlayer?.stop();

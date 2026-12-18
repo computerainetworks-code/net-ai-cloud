@@ -264,6 +264,30 @@ def _infer_true_chapter(q_obj: dict, fallback_ch: int) -> int:
         return int(_to_int_safe(best, fallback_ch))
     return int(_to_int_safe(fallback_ch, 1))
 
+
+def _strict_chapter_topic_ok(q_obj: dict, ch: int) -> bool:
+    txt = f"{q_obj.get('question', '')} {q_obj.get('answer', '')}".lower()
+    chapter_hints = {
+        1: ("delay", "throughput", "packet switching", "circuit switching", "protocol", "edge", "core", "access"),
+        2: ("http", "dns", "smtp", "ftp", "dhcp", "socket", "cookie", "bittorrent", "cdn", "application layer"),
+        3: ("tcp", "udp", "rdt", "checksum", "congestion", "flow control", "ack", "seq", "window", "transport"),
+        4: ("ip", "ipv4", "ipv6", "nat", "subnet", "cidr", "forwarding", "router", "data plane", "longest prefix"),
+        5: ("dijkstra", "ospf", "bgp", "rip", "routing", "sdn", "control plane", "link state", "distance vector"),
+        6: ("mac", "ethernet", "arp", "vlan", "csma", "tdma", "fdma", "switch", "link layer", "crc"),
+    }
+    hints = chapter_hints.get(ch, ())
+    if not hints:
+        return True
+    # Reject obvious cross-chapter mislabels (e.g. RIP in Ch6 or DNS in Ch1)
+    for other_ch, other_hints in chapter_hints.items():
+        if other_ch == ch:
+            continue
+        other_hits = sum(1 for h in other_hints if h in txt)
+        own_hits = sum(1 for h in hints if h in txt)
+        if other_hits >= 2 and own_hits == 0:
+            return False
+    return True
+
 def _verified_against_pinecone_chapter(q_obj: dict, target_chapters: list[int]) -> bool:
     """Verify uncertain quiz questions against Pinecone chunks of the requested chapter(s)."""
     if not isinstance(q_obj, dict) or not target_chapters:
@@ -676,6 +700,7 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 q for q in out_q
                 if int(_to_int_safe(q.get("chapter"), 0)) in chapters_list
                 and _verified_against_pinecone_chapter(q, chapters_list)
+                and _strict_chapter_topic_ok(q, int(_to_int_safe(q.get("chapter"), 0)))
             ]
             if not locked_q:
                 locked_q = [q for q in out_q if int(_to_int_safe(q.get("chapter"), 0)) in chapters_list]

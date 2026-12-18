@@ -449,8 +449,10 @@ def _sanitize_mermaid_code(raw_code: str) -> str:
         if is_seq:
             if ":" in s and not s.startswith(("participant ", "actor ", "autonumber", "note ", "loop ", "alt ", "else ", "opt ", "end", "activate ", "deactivate ")):
                 left, right = s.split(":", 1)
+                left_clean = re.sub(r"\s*-x\s*", "->>", left.strip())
+                left_clean = re.sub(r"\s*--x\s*", "-->>", left_clean)
                 right_clean = right.strip().replace('"', "'")
-                final_lines.append(f"    {left.strip()}: {right_clean}")
+                final_lines.append(f"    {left_clean}: {right_clean}")
             else:
                 final_lines.append(f"    {s}")
         else:
