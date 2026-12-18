@@ -1250,6 +1250,13 @@ class ChatHomeScreen extends StatefulWidget {
 }
 
 class _ChatHomeScreenState extends State<ChatHomeScreen> {
+  static const int _dailyMyVideoLimit = 3;
+  static const String _myVideoQuotaKey = 'net_ai_my_video_quota_v1';
+  int _myVideoUsedToday = 0;
+  String _myVideoQuotaDay = '';
+  Map<String, dynamic>? _activeMyVideoSlidesDoc;
+  int _mySlideIndex = 0;
+  String? _playingMyVideoId;
   static const _sessionsPrefKey = 'net_ai_sessions_v1';
 
   final TextEditingController _msgController = TextEditingController();
@@ -1318,6 +1325,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   int _selectedVideoChapter = 1;
   String? _selectedVideoUrl;
   String? _activeVideoUrl;
+  String? _myVideoUrl;
   String? _activeCatalogVideoUrl;
   String? _catalogVideoUrl;
   WebViewController? _activeWebCtrl;
@@ -3406,13 +3414,27 @@ void _playSoftAlertChime() {
     }
     if (target.isEmpty) return;
     final topic = (item['topic'] ?? 'Generated Video').trim();
-    await _stopCurrentVideoPlayback();
+    final lowerTarget = target.toLowerCase();
+    final artifactType = (item['artifact_type'] ?? '').toString().toLowerCase();
+    final isJsonArtifact = artifactType == 'slides_json' ||
+        lowerTarget.endsWith('.json') ||
+        lowerTarget.contains('.json?');
+    if (isJsonArtifact) {
+      setState(() {
+        _myVideoUrl = target;
+        _videoStatusMessage = _t(
+          'تم توليد شرائح العرض ($topic) — افتحها كعارض شرائح بدل مشغل الفيديو',
+          'Slides JSON ready ($topic) — open in slides viewer instead of video player',
+        );
+      });
+      return;
+    }
     final player = Player(configuration: PlayerConfiguration(vo: Platform.isLinux ? 'x11' : null));
     final ctrl = VideoController(player);
     setState(() {
       _mkPlayer = player;
       _mkVideoController = ctrl;
-      _activeVideoUrl = target;
+      _myVideoUrl = target;
       _videoStatusMessage = _t('جاري تشغيل: $topic', 'Playing: $topic');
     });
     await player.open(Media(target), play: true);
@@ -3438,7 +3460,7 @@ void _playSoftAlertChime() {
     final deletingSelected = _selectedMyVideoKey == id;
     if (deletingSelected) {
       _selectedMyVideoKey = null;
-      _activeVideoUrl = _catalogVideoUrl ?? _activeCatalogVideoUrl ?? _activeVideoUrl;
+      _myVideoUrl = null;
     }
     if (deletingSelected) {
       try {
@@ -3480,7 +3502,255 @@ void _playSoftAlertChime() {
     return clean;
   }
 
+  String _todayKey() {
+    final now = DateTime.now();
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '${now.year}-$m-$d';
+  }
+
+  String _timeUntilMidnightLabel() {
+    final now = DateTime.now();
+    final nextMidnight = DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+    final diff = nextMidnight.difference(now);
+    final h = diff.inHours;
+    final m = diff.inMinutes.remainder(60);
+    return _t('${h}س ${m}د', '${h}h ${m}m');
+  }
+
+  Future<void> _loadMyVideoQuota() async {
+    final prefs = await SharedPreferences.getInstance();
+    final today = _todayKey();
+    final raw = prefs.getString(_myVideoQuotaKey);
+    int used = 0;
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['day'] == today) {
+          used = (decoded['used'] as num?)?.toInt() ?? 0;
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _myVideoQuotaDay = today;
+      _myVideoUsedToday = used.clamp(0, _dailyMyVideoLimit);
+    });
+  }
+
+  Future<bool> _consumeMyVideoQuota() async {
+    await _loadMyVideoQuota();
+    if (_myVideoUsedToday >= _dailyMyVideoLimit) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final today = _todayKey();
+    final nextUsed = (_myVideoUsedToday + 1).clamp(0, _dailyMyVideoLimit);
+    await prefs.setString(_myVideoQuotaKey, jsonEncode({'day': today, 'used': nextUsed}));
+    if (mounted) {
+      setState(() {
+        _myVideoQuotaDay = today;
+        _myVideoUsedToday = nextUsed;
+      });
+    }
+    return true;
+  }
+
+  Future<void> _openMyVideoReplay(Map<String, String> vid) async {
+    final id = (vid['id'] ?? vid['topic'] ?? '').toString();
+    final topic = (vid['topic'] ?? 'Generated Video').toString();
+    final rawUrl = (vid['url'] ?? vid['download_url'] ?? '').toString().trim();
+    final localPath = (vid['local_path'] ?? '').toString().trim();
+
+    Map<String, dynamic>? slidesDoc;
+    try {
+      if (localPath.isNotEmpty && File(localPath).existsSync() && localPath.toLowerCase().endsWith('.json')) {
+        final parsed = jsonDecode(await File(localPath).readAsString());
+        if (parsed is Map<String, dynamic>) slidesDoc = parsed;
+      }
+    } catch (_) {}
+
+    if (slidesDoc == null && rawUrl.isNotEmpty) {
+      final resolvedUrl = rawUrl.startsWith('http')
+          ? rawUrl
+          : '${kVideoWorkerUrl}${rawUrl.startsWith('/') ? '' : '/'}$rawUrl';
+      try {
+        final resp = await http.get(Uri.parse(resolvedUrl)).timeout(const Duration(seconds: 20));
+        if (resp.statusCode == 200) {
+          final parsed = jsonDecode(resp.body);
+          if (parsed is Map<String, dynamic>) {
+            slidesDoc = parsed;
+            if (localPath.isNotEmpty) {
+              try {
+                await File(localPath).parent.create(recursive: true);
+                await File(localPath).writeAsString(resp.body);
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _selectedMyVideoKey = id;
+      _playingMyVideoId = id;
+      _mySlideIndex = 0;
+      _activeMyVideoSlidesDoc = slidesDoc ?? {
+        'title': topic,
+        'slides': [
+          {
+            'title': topic,
+            'script': vid['script'] ?? _t(
+              'عرض تقديمي مبسّط يشرح الفكرة العامة لموضوع $topic مع نقاط رئيسية.',
+              'Concise overview slides explaining $topic with key takeaways.',
+            ),
+          }
+        ],
+      };
+    });
+  }
+
+  Widget _buildMyVideosQuotaBanner() {
+    final remaining = (_dailyMyVideoLimit - _myVideoUsedToday).clamp(0, _dailyMyVideoLimit);
+    final exhausted = remaining == 0;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.teal.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _t('مرحباً بك في My Videos', 'Welcome to My Videos'),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _t(
+              'يجهّز شرائح واضحة + سكربت من Gemini + شرحاً صوتياً للفكرة العامة، بمشغل مستقل تماماً عن قسم Videos.',
+              'Generates clean slides + Gemini script + voice overview in a player fully isolated from Videos.',
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Text(
+                _t(
+                  'الحصة اليومية: $_myVideoUsedToday / $_dailyMyVideoLimit',
+                  'Daily quota: $_myVideoUsedToday / $_dailyMyVideoLimit',
+                ),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  exhausted
+                      ? _t(
+                          'انتهت حصتك اليومية — إعادة التعيين بعد ${_timeUntilMidnightLabel()}',
+                          'Daily limit reached — resets in ${_timeUntilMidnightLabel()}',
+                        )
+                      : _t(
+                          'متبقي $remaining فيديوهات اليوم',
+                          '$remaining videos remaining today',
+                        ),
+                  textAlign: TextAlign.end,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMyVideoIndependentViewer() {
+    final doc = _activeMyVideoSlidesDoc;
+    if (doc == null) return const SizedBox.shrink();
+    final slidesRaw = doc['slides'];
+    final slides = slidesRaw is List ? slidesRaw : const [];
+    final safeIdx = slides.isEmpty ? 0 : _mySlideIndex.clamp(0, slides.length - 1);
+    final current = slides.isNotEmpty && slides[safeIdx] is Map
+        ? Map<String, dynamic>.from(slides[safeIdx] as Map)
+        : <String, dynamic>{};
+    final title = (current['title'] ?? doc['title'] ?? 'Slide').toString();
+    final script = (current['script'] ?? current['narration'] ?? current['body'] ?? '').toString();
+    final bulletsRaw = current['bullets'] ?? current['points'];
+    final bullets = bulletsRaw is List ? bulletsRaw.map((e) => e.toString()).toList() : const <String>[];
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.teal),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${doc['title'] ?? ''}  (${slides.isEmpty ? 0 : safeIdx + 1}/${slides.length})',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              IconButton(
+                tooltip: _t('إعادة تشغيل من البداية', 'Replay from start'),
+                onPressed: () => setState(() => _mySlideIndex = 0),
+                icon: const Icon(Icons.replay),
+              ),
+              IconButton(
+                tooltip: _t('إغلاق العارض', 'Close viewer'),
+                onPressed: () => setState(() {
+                  _activeMyVideoSlidesDoc = null;
+                  _playingMyVideoId = null;
+                }),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          const Divider(),
+          Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+          if (bullets.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            ...bullets.map((b) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('• $b'),
+                )),
+          ],
+          if (script.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(script),
+          ],
+          if (slides.length > 1) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                OutlinedButton(
+                  onPressed: safeIdx > 0 ? () => setState(() => _mySlideIndex = safeIdx - 1) : null,
+                  child: Text(_t('السابق', 'Previous')),
+                ),
+                FilledButton(
+                  onPressed: safeIdx < slides.length - 1
+                      ? () => setState(() => _mySlideIndex = safeIdx + 1)
+                      : () => setState(() => _mySlideIndex = 0),
+                  child: Text(safeIdx < slides.length - 1 ? _t('التالي', 'Next') : _t('إعادة', 'Replay')),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildMyVideosPageBody() {
+    if (_myVideoQuotaDay != _todayKey()) { _loadMyVideoQuota(); }
     final isDark = widget.isDark;
     final hasPlayer = _mkVideoController != null && _selectedMyVideoKey != null;
 

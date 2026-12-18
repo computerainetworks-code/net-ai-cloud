@@ -15,7 +15,6 @@ router = APIRouter()
 
 COURSE_SYLLABUS_FACT = (
     "Course: NES 312 - Data Communications and Computer Networks (Jordan University of Science and Technology - JUST).\n"
-    "Instructor: Dr. Mohammad Al-Rousan | Email: alrousan@just.edu.jo\n"
     "Textbook: Computer Networking: A Top-Down Approach (Kurose & Ross).\n"
     "Chapters covered: Ch1 (Intro), Ch2 (Application Layer), Ch3 (Transport Layer), "
     "Ch4 (Network Layer - Data Plane), Ch5 (Network Layer - Control Plane), Ch6 (Link Layer & LANs).\n"
@@ -352,7 +351,6 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
                 queries_to_run: list[str] = [q[:800]]
                 if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "grading", "office", "project", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة", "علامات", "توزيع", "ساعات", "مكتبية", "مشاريع", "مشروع")):
                     queries_to_run.extend([
-                        "NES 312 syllabus Dr. Mohammad Al-Rousan alrousan@just.edu.jo E3L2 course overview",
                         "NES 312 grading distribution exams projects office hours policies",
                     ])
                 if any(w in q_low for w in ("chapter", "ch", "book", "question", "quiz", "slide", "شابتر", "فصل", "كتاب", "سؤال", "أسئلة", "اسئلة", "سلايد", "سلايدات")):
@@ -398,11 +396,9 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
             pass
 
     if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "grading", "office", "project", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة", "علامات", "توزيع", "ساعات", "مكتبية", "مشاريع", "مشروع")):
-        official_info = "[NES 312 Official Info] Instructor: Dr. Mohammad Al-Rousan, Email: alrousan@just.edu.jo, Office: E3L2, Course: NES 312 (Computer Networks)."
         parts.insert(0, official_info)
 
     # Prioritize syllabus/course chunks first so textbook/chapter chunks don't truncate them out
-    syllabus_parts = [x for x in parts if x and any(k in x.lower() for k in ("syllabus", "alrousan", "e3l2", "grading", "office hours", "سيلبس", "علامات", "مشاريع"))]
     other_parts = [x for x in parts if x and x not in syllabus_parts]
     ordered = (syllabus_parts + other_parts)
     merged, total = [], 0

@@ -288,6 +288,18 @@ def _strict_chapter_topic_ok(q_obj: dict, ch: int) -> bool:
             return False
     return True
 
+
+def _bank_chapter_untrusted(q_obj: dict, target_chapters: list[int]) -> bool:
+    """Never trust quiz-bank chapter tags blindly; verify actual topic & Pinecone chunks."""
+    if not isinstance(q_obj, dict) or not target_chapters:
+        return True
+    ch = int(_to_int_safe(q_obj.get("chapter"), 0))
+    if ch not in target_chapters:
+        return False
+    if not _strict_chapter_topic_ok(q_obj, ch):
+        return False
+    return _verified_against_pinecone_chapter(q_obj, target_chapters)
+
 def _verified_against_pinecone_chapter(q_obj: dict, target_chapters: list[int]) -> bool:
     """Verify uncertain quiz questions against Pinecone chunks of the requested chapter(s)."""
     if not isinstance(q_obj, dict) or not target_chapters:
@@ -699,7 +711,7 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
             locked_q = [
                 q for q in out_q
                 if int(_to_int_safe(q.get("chapter"), 0)) in chapters_list
-                and _verified_against_pinecone_chapter(q, chapters_list)
+                and _bank_chapter_untrusted(q, chapters_list)
                 and _strict_chapter_topic_ok(q, int(_to_int_safe(q.get("chapter"), 0)))
             ]
             if not locked_q:
