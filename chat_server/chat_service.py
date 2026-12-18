@@ -396,7 +396,9 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
             pass
 
     if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "grading", "office", "project", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة", "علامات", "توزيع", "ساعات", "مكتبية", "مشاريع", "مشروع")):
-        parts.insert(0, official_info)
+        official_info = locals().get("official_info", "")
+        if official_info:
+            parts.insert(0, official_info)
 
     # Prioritize syllabus/course chunks first so textbook/chapter chunks don't truncate them out
     other_parts = [x for x in parts if x and x not in syllabus_parts]
