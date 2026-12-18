@@ -324,6 +324,7 @@ def _call_groq_chat(
 
 
 def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
+    syllabus_parts: list[str] = []
     parts: list[str] = []
     if explicit_ctx and explicit_ctx.strip():
         parts.append(explicit_ctx.strip()[:2500])
@@ -398,7 +399,11 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
     if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "grading", "office", "project", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة", "علامات", "توزيع", "ساعات", "مكتبية", "مشاريع", "مشروع")):
         official_info = locals().get("official_info", "")
         if official_info:
-            parts.insert(0, official_info)
+            official_info = locals().get('official_info', '')
+
+            if official_info:
+
+                parts.insert(0, official_info)
 
     # Prioritize syllabus/course chunks first so textbook/chapter chunks don't truncate them out
     other_parts = [x for x in parts if x and x not in syllabus_parts]
