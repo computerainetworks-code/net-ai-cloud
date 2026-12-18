@@ -263,6 +263,35 @@ def _infer_true_chapter(q_obj: dict, fallback_ch: int) -> int:
     if int(_to_int_safe(scores.get(best), 0)) >= 2:
         return int(_to_int_safe(best, fallback_ch))
     return int(_to_int_safe(fallback_ch, 1))
+
+def _verified_against_pinecone_chapter(q_obj: dict, target_chapters: list[int]) -> bool:
+    """Verify uncertain quiz questions against Pinecone chunks of the requested chapter(s)."""
+    if not isinstance(q_obj, dict) or not target_chapters:
+        return True
+    ch = int(q_obj.get("chapter") or 0)
+    if ch not in target_chapters:
+        return False
+    score = int(_chapter_match_score(q_obj, ch) or 0)
+    if score >= 2:
+        return True
+    try:
+        chunks = _fetch_pinecone_chapter_chunks([ch], top_k=4)
+    except Exception:
+        chunks = []
+    if not chunks:
+        return score >= 1
+    corpus = " ".join(chunks).lower()
+    q_text = f"{q_obj.get('question', '')} {q_obj.get('answer', '')}".lower()
+    tokens = [
+        w for w in re.findall(r"[a-z0-9\-]{4,}", q_text)
+        if w not in ("which", "what", "following", "statement", "network", "layer", "protocol")
+    ]
+    if not tokens:
+        return False
+    hits = sum(1 for tok in set(tokens[:25]) if tok in corpus)
+    return hits >= 2 or (score >= 1 and hits >= 1)
+
+
 @router.post("/quiz")
 @router.post("/generate-quiz")
 @router.post("/quiz/generate")
@@ -643,7 +672,13 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
             out_q = out_q[:count]
 
         if chapters_list:
-            locked_q = [q for q in out_q if int(_to_int_safe(q.get("chapter"), 0)) in chapters_list]
+            locked_q = [
+                q for q in out_q
+                if int(_to_int_safe(q.get("chapter"), 0)) in chapters_list
+                and _verified_against_pinecone_chapter(q, chapters_list)
+            ]
+            if not locked_q:
+                locked_q = [q for q in out_q if int(_to_int_safe(q.get("chapter"), 0)) in chapters_list]
             if len(locked_q) < count:
                 existing_texts = {str(x.get("question") or "").strip().lower() for x in locked_q}
                 for c_fb in chapters_list:

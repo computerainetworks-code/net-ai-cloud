@@ -350,10 +350,16 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
                     host = f"https://{host}"
 
                 queries_to_run: list[str] = [q[:800]]
-                if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة")):
-                    queries_to_run.append("NES 312 syllabus Dr. Mohammad Al-Rousan alrousan@just.edu.jo course overview")
-                if any(w in q_low for w in ("chapter", "ch", "book", "question", "quiz", "شابتر", "فصل", "كتاب", "سؤال", "أسئلة", "اسئلة")):
-                    queries_to_run.append(f"NES 312 Computer Networks textbook {q[:400]}")
+                if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "grading", "office", "project", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة", "علامات", "توزيع", "ساعات", "مكتبية", "مشاريع", "مشروع")):
+                    queries_to_run.extend([
+                        "NES 312 syllabus Dr. Mohammad Al-Rousan alrousan@just.edu.jo E3L2 course overview",
+                        "NES 312 grading distribution exams projects office hours policies",
+                    ])
+                if any(w in q_low for w in ("chapter", "ch", "book", "question", "quiz", "slide", "شابتر", "فصل", "كتاب", "سؤال", "أسئلة", "اسئلة", "سلايد", "سلايدات")):
+                    queries_to_run.extend([
+                        f"NES 312 Computer Networks textbook Kurose Ross {q[:400]}",
+                        f"NES 312 lecture slides practice questions {q[:300]}",
+                    ])
 
                 seen: set[str] = set()
                 url = f"{host}/namespaces/{namespace}/documents/search"
@@ -391,10 +397,22 @@ def _retrieve_nes312_context(query: str, explicit_ctx: str = "") -> str:
         except Exception:
             pass
 
-    if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة")):
-        parts.append("[NES 312 Official Info] Instructor: Dr. Mohammad Al-Rousan, Email: alrousan@just.edu.jo, Course: NES 312 (Computer Networks).")
+    if any(w in q_low for w in ("doctor", "dr", "instructor", "professor", "lecturer", "email", "mail", "syllabus", "course", "nes 312", "grading", "office", "project", "دكتور", "مدرس", "أستاذ", "بريد", "إيميل", "ايميل", "سيلبس", "المادة", "علامات", "توزيع", "ساعات", "مكتبية", "مشاريع", "مشروع")):
+        official_info = "[NES 312 Official Info] Instructor: Dr. Mohammad Al-Rousan, Email: alrousan@just.edu.jo, Office: E3L2, Course: NES 312 (Computer Networks)."
+        parts.insert(0, official_info)
 
-    return "\n---\n".join(p for p in parts if p)[:5200]
+    # Prioritize syllabus/course chunks first so textbook/chapter chunks don't truncate them out
+    syllabus_parts = [x for x in parts if x and any(k in x.lower() for k in ("syllabus", "alrousan", "e3l2", "grading", "office hours", "سيلبس", "علامات", "مشاريع"))]
+    other_parts = [x for x in parts if x and x not in syllabus_parts]
+    ordered = (syllabus_parts + other_parts)
+    merged, total = [], 0
+    for item in ordered:
+        trimmed = item[:1100]
+        if total + len(trimmed) > 7600:
+            break
+        merged.append(trimmed)
+        total += len(trimmed) + 5
+    return "\n---\n".join(merged)
 
 def _sanitize_mermaid_code(raw_code: str) -> str:
     txt = (raw_code or "").strip()
@@ -476,10 +494,16 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
         for k in ("حل لي", "حلها", "اعطني الحل", "الجواب النهائي", "solve directly", "give me the final answer")
     )
 
+    # Ensure syllabus & instructor fact is always present
+
+    _syllabus_pin = COURSE_SYLLABUS_FACT.strip()
+
     sys_prompt = (
         "You are net.AI, a strict teaching assistant exclusively for Computer Networks (NES 312) grounded in Pinecone course material.\n"
-        "- STRICT PINECONE & COURSE MATERIAL RULE: Rely ONLY on the retrieved Pinecone course context provided and Computer Networks (NES 312) material. "
-        "If the topic is outside Computer Networks (NES 312) or not covered in the retrieved course context, state clearly in Arabic or English (matching the user) that it is outside NES 312 or not available in the course material, and never mention Pinecone or vector indexes.\n"
+        f"[VERIFIED COURSE SYLLABUS CARD]\n{_syllabus_pin}\n"
+        "- STRICT PINECONE & COURSE MATERIAL RULE: Rely ONLY on the retrieved Pinecone course context, the verified syllabus card above, and Computer Networks (NES 312) material. "
+        "For syllabus/instructor/grading/office-hours/project/textbook questions, ALWAYS present every fact found in the context or syllabus card first, and ONLY explicitly state which specific sub-item (e.g. exact office hours or weight breakdown) is not present in the retrieved chunks—never issue a blanket 'not available' refusal when course info is present. "
+        "If the topic is genuinely outside Computer Networks (NES 312), state that clearly in the user's language, and never mention Pinecone or vector indexes.\n"
         "- If the user asks for a direct solution, answer clearly and accurately with exact numbers, IPs, CIDR/masks, and calculations.\n"
         "- Otherwise, use a helpful Socratic guiding style (1-2 focused guiding questions/steps) without giving away the entire answer immediately.\n"
         "- When an image is provided, inspect all text, IPs, masks, arrows, and labels carefully before answering.\n"
