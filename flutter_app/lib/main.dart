@@ -1331,7 +1331,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   String? _activeVideoTitle;
   WebViewController? _videoWebCtrl;
   int _quizCount = 5;
-  String _quizDifficulty = 'medium';
+  String _quizDifficulty = 'hard';
   String _quizType = 'mixed';
   String _quizChaptersMode = 'all';
   final TextEditingController _quizChaptersCtrl = TextEditingController();
@@ -3375,7 +3375,18 @@ void _playSoftAlertChime() {
           final safeId = ((item['id'] ?? item['topic'] ?? 'video').toString())
               .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
           final f = File('${localDir.path}${Platform.pathSeparator}$safeId.mp4');
-          await f.writeAsBytes(dlResp.bodyBytes, flush: true);
+          final _b = dlResp.bodyBytes;
+          final _isJson = _b.isNotEmpty && (_b[0] == 123 || _b[0] == 91);
+          if (_isJson) {
+            setState(() {
+              _videoStatusMessage = _t(
+                'هذا الفيديو بصيغة شرائح صوتية (JSON) وليس ملف MP4 جاهز.',
+                'This generated item is slide JSON, not a playable MP4.',
+              );
+            });
+            return;
+          }
+          await f.writeAsBytes(_b, flush: true);
           if (await f.exists() && await f.length() > 0) {
             target = f.path;
             item['local_path'] = f.path;
@@ -3947,27 +3958,6 @@ Card(
                             label: Text('$n'),
                             selected: _quizCount == n,
                             onSelected: (_) => setState(() => _quizCount = n),
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        _t('مستوى الصعوبة', 'Difficulty'),
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          ('easy', _t('سهل', 'Easy')),
-                          ('medium', _t('متوسط', 'Medium')),
-                          ('hard', _t('صعب', 'Hard')),
-                        ].map((entry) {
-                          return ChoiceChip(
-                            label: Text(entry.$2),
-                            selected: _quizDifficulty == entry.$1,
-                            onSelected: (_) => setState(() => _quizDifficulty = entry.$1),
                           );
                         }).toList(),
                       ),

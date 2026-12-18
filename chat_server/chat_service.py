@@ -13,6 +13,15 @@ from pydantic import BaseModel, Field
 
 router = APIRouter()
 
+COURSE_SYLLABUS_FACT = (
+    "Course: NES 312 - Data Communications and Computer Networks (Jordan University of Science and Technology - JUST).\n"
+    "Instructor: Dr. Mohammad Al-Rousan | Email: alrousan@just.edu.jo\n"
+    "Textbook: Computer Networking: A Top-Down Approach (Kurose & Ross).\n"
+    "Chapters covered: Ch1 (Intro), Ch2 (Application Layer), Ch3 (Transport Layer), "
+    "Ch4 (Network Layer - Data Plane), Ch5 (Network Layer - Control Plane), Ch6 (Link Layer & LANs).\n"
+)
+
+
 from common_keys import _ordered_chat_gemini_keys, _ordered_quiz_gemini_keys, _ordered_voice_gemini_keys  # noqa: F401
 
 class _MermaidDiagramReq(BaseModel):

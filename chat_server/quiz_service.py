@@ -609,7 +609,8 @@ async def generate_quiz_endpoint(payload: dict[str, Any] = _Body(default={})) ->
                 max_other = max(other_scores.values(), default=0)
                 if _to_int_safe(max_other, 0) > _to_int_safe(req_score, 0) and req_score == 0:
                     continue
-                true_ch = chapters_list[0] if req_score > 0 else true_ch
+                if true_ch not in chapters_list:
+                    continue
                 if true_ch not in chapters_list:
                     continue
             out_q.append(_normalize_q(item, i, forced_chapter=true_ch))
