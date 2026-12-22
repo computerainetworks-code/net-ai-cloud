@@ -1,0 +1,40 @@
+# NES 312 video catalog. One video per line:
+# id | chapter | section | title_ar | title_en | youtube_url | keywords (separated by ;)
+# Leave youtube_url empty until the link exists. Edit titles freely. Do not change the id.
+
+1.1.1 | 1 | 1.1 | مقدمة الإنترنت وحافة الشبكة | Internet overview and network edge | https://youtu.be/Eu48ih111-w | internet;edge;access;الإنترنت;الانترنت
+1.2.1 | 1 | 1.2 | تبديل الحزم مقابل تبديل الدوائر | Packet switching vs circuit switching | https://youtu.be/KGk4ovwSoCs | packet switching;circuit switching;تبديل الحزم;تبديل الدوائر
+1.3.1 | 1 | 1.3 | مكونات التأخير | Nodal delay components | https://youtu.be/hO0T0h25q10 | delay;transmission;propagation;queuing;تأخير
+1.4.1 | 1 | 1.4 | الإنتاجية والاختناق | Throughput and bottleneck | https://youtu.be/81vIx2MdqSt | throughput;bottleneck;إنتاجية
+1.5.1 | 1 | 1.5 | طبقات البروتوكولات والتغليف | Protocol layers and encapsulation | https://youtu.be/SN4DS6FC1n0 | layers;encapsulation;طبقات;تغليف
+1.6.1 | 1 | 1.6 | مزودو الخدمة وبنية الإنترنت | ISPs and Internet structure | | isp;tier;مزود
+2.1.1 | 2 | 2.1 | مبادئ طبقة التطبيق | Application layer principles | https://youtu.be/nwI144wPGS0 | application layer;client-server;طبقة التطبيق
+2.2.1 | 2 | 2.2 | طلب واستجابة HTTP | HTTP request and response | https://youtu.be/So16kFv5SEk | http;persistent;get
+2.3.1 | 2 | 2.3 | التخزين المؤقت والكوكيز | Web caching and cookies | | cache;cookie;كاش;كوكيز
+2.4.1 | 2 | 2.4 | البريد الإلكتروني | Email: SMTP, POP3, IMAP | | smtp;imap;pop3;email;بريد
+2.5.1 | 2 | 2.5 | نظام أسماء النطاقات DNS | DNS | | dns;resolution;root;tld
+2.6.1 | 2 | 2.6 | الـ P2P والـ CDN | P2P and CDN | | p2p;bittorrent;cdn
+3.1.1 | 3 | 3.1 | خدمات طبقة النقل والتعدد | Transport services and multiplexing | | multiplexing;demultiplexing;port;تعدد
+3.2.1 | 3 | 3.2 | بروتوكول UDP | UDP | | udp;checksum
+3.3.1 | 3 | 3.3 | نقل البيانات الموثوق وGBN وSR | Reliable data transfer, GBN and SR | | rdt;go-back-n;selective repeat;gbn
+3.4.1 | 3 | 3.4 | حزم TCP وRTT والـ timeout | TCP segments, RTT and timeout | | tcp;segment;rtt;timeout
+3.5.1 | 3 | 3.5 | المصافحة الثلاثية والتحكم بالتدفق | TCP handshake and flow control | | handshake;flow control;مصافحة;تدفق
+3.6.1 | 3 | 3.6 | التحكم بالازدحام في TCP | TCP congestion control | | congestion;slow start;aimd;ازدحام
+4.1.1 | 4 | 4.1 | معمارية الراوتر | Router architecture | | router;input port;output port;switching fabric;راوتر
+4.2.1 | 4 | 4.2 | عنونة IPv4 والـ Subnetting | IPv4 addressing and subnetting | | subnet;cidr;ipv4;subnetting;شبكة فرعية
+4.3.1 | 4 | 4.3 | NAT وDHCP وICMP | NAT, DHCP and ICMP | | nat;dhcp;icmp
+4.4.1 | 4 | 4.4 | IPv6 والتونيلينغ | IPv6 and tunneling | | ipv6;tunnel
+4.5.1 | 4 | 4.5 | أطول تطابق للبادئة والتوجيه | Longest prefix matching and forwarding | | longest prefix;forwarding table
+4.6.1 | 4 | 4.6 | الـ SDN وOpenFlow | SDN and OpenFlow | | sdn;openflow
+5.1.1 | 5 | 5.1 | التوجيه Link-State وDijkstra | Link-state routing and Dijkstra | | dijkstra;link state;least cost
+5.2.1 | 5 | 5.2 | التوجيه Distance-Vector وBellman-Ford | Distance-vector and Bellman-Ford | | distance vector;bellman;count to infinity;poison reverse
+5.3.1 | 5 | 5.3 | التوجيه الداخلي RIP وOSPF | Intra-AS routing: RIP and OSPF | | rip;ospf
+5.4.1 | 5 | 5.4 | التوجيه بين الأنظمة BGP | Inter-AS routing: BGP | | bgp;as-path;hot potato
+5.5.1 | 5 | 5.5 | ICMP وtraceroute | ICMP and traceroute | | traceroute;icmp
+5.6.1 | 5 | 5.6 | مستوى التحكم في SDN | SDN control plane | | control plane;controller
+6.1.1 | 6 | 6.1 | كشف الأخطاء: parity وchecksum وCRC | Error detection: parity, checksum, CRC | | crc;parity;checksum;error detection
+6.2.1 | 6 | 6.2 | الوصول المتعدد: ALOHA | Multiple access: ALOHA | | aloha
+6.3.1 | 6 | 6.3 | CSMA/CD وCSMA/CA | CSMA/CD and CSMA/CA | | csma;collision;backoff
+6.4.1 | 6 | 6.4 | عناوين MAC وARP | MAC addresses and ARP | | mac;arp
+6.5.1 | 6 | 6.5 | إيثرنت والسويتشات | Ethernet and switches | | ethernet;switch;self-learning
+6.6.1 | 6 | 6.6 | VLAN وMPLS | VLANs and MPLS | | vlan;mpls

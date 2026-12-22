@@ -1,0 +1,11 @@
+# NES 312 video catalog
+# id | chapter | section | title_ar | title_en | youtube_url | keywords (separated by ;)
+
+1.1.1 | 1 | 1.1 | ما هو الإنترنت | What is the Internet | https://youtu.be/Eu48ih111-w | internet;انترنت;الإنترنت;what is the internet;ما هو الانترنت;network;شبكة
+1.2.1 | 1 | 1.2 | حافة الشبكة | Network Edge | https://youtu.be/KGk4ovwSoCs | edge;network edge;حافة الشبكة;access;وصول;hosts;access network
+1.3.1 | 1 | 1.3 | قلب الشبكة | Network Core | https://youtu.be/hO0T0h25q10 | core;network core;قلب الشبكة;packet switching;circuit switching;تبديل الحزم;تبديل الدوائر
+1.4.1 | 1 | 1.4 | التأخير والفقدان والإنتاجية | Delay, Loss, and Throughput | https://youtu.be/81vIx2MdqSt | delay;loss;throughput;تأخير;فقدان;إنتاجية;نقل;queuing;propagation;transmission
+1.5.1 | 1 | 1.5 | طبقات البروتوكولات ونماذج الخدمة | Protocol Layers and Service Models | https://youtu.be/SN4DS6FC1n0 | layers;protocol layers;طبقات;encapsulation;تغليف;osi;tcp/ip
+2.1.1 | 2 | 2.1 | مبادئ تطبيقات الشبكة | Principles of Network Applications | https://youtu.be/nwI144wPGS0 | application;تطبيقات;client-server;p2p;socket;مبادئ التطبيقات
+2.2.1 | 2 | 2.2 | الويب و HTTP | Web and HTTP | https://youtu.be/So16kFv5SEk | http;web;ويب;request;response;طلب;استجابة;cookies;كوكيز;cache;كاش
+2.2.2 | 2 | 2.2 | RTT و HTTP المستمر | RTT and Persistent HTTP | https://youtu.be/yXEtSL15-bU | rtt;persistent;non-persistent;مستمر;غير مستمر;http;زمن الذهاب والإياب

@@ -1,0 +1,82 @@
+// One independent player per box. Chat, My Videos and the Videos tab each create their own,
+// so closing or disposing one never stops another.
+// Arabic subtitles: a <id>.srt next to the video is loaded as a real subtitle track (synced with the audio).
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+class VideoPlayerBox extends StatefulWidget {
+  final String path;
+  const VideoPlayerBox({super.key, required this.path});
+
+  @override
+  State<VideoPlayerBox> createState() => _VideoPlayerBoxState();
+}
+
+class _VideoPlayerBoxState extends State<VideoPlayerBox> {
+  late final Player _player = Player();
+  late final VideoController _video = VideoController(_player);
+  String? _srt;
+  bool _cc = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.path.replaceAll(RegExp(r'\.mp4$', caseSensitive: false), '.srt');
+    _srt = File(s).existsSync() ? s : null;
+    _open();
+  }
+
+  Future<void> _open() async {
+    try {
+      await _player.open(Media(widget.path), play: true);
+      if (_srt != null) await _player.setSubtitleTrack(SubtitleTrack.uri(_srt!));
+    } catch (_) {}
+  }
+
+  Future<void> _toggleCc() async {
+    setState(() => _cc = !_cc);
+    try {
+      await _player.setSubtitleTrack(
+        _cc && _srt != null ? SubtitleTrack.uri(_srt!) : SubtitleTrack.no(),
+      );
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _player.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(child: Video(controller: _video, controls: MaterialVideoControls)),
+        if (_srt != null)
+          Positioned(
+            top: 4,
+            right: 4,
+            child: Material(
+              color: Colors.black54,
+              borderRadius: BorderRadius.circular(8),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: _toggleCc,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Text(
+                    _cc ? 'CC ON' : 'CC OFF',
+                    style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}

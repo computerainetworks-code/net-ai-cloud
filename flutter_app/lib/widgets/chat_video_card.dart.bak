@@ -1,0 +1,129 @@
+// Card shown INSIDE a chat answer when the server picked a pre-recorded video.
+// Play = inline player of the chat only. Download = copy to "My Videos" only.
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+
+import '../services/video_library.dart';
+import 'video_source_view.dart';
+
+class ChatVideoCard extends StatefulWidget {
+  final Map<String, dynamic> video;
+  final bool isArabic;
+  const ChatVideoCard({super.key, required this.video, required this.isArabic});
+
+  @override
+  State<ChatVideoCard> createState() => _ChatVideoCardState();
+}
+
+class _ChatVideoCardState extends State<ChatVideoCard> {
+  File? _file;
+  bool _ready = false;
+  bool _playing = false;
+  bool _saved = false;
+
+  String get _id => widget.video['id'].toString();
+  String _t(String ar, String en) => widget.isArabic ? ar : en;
+  String get _label => 'CH ${widget.video['chapter'] ?? ''}';
+  String get _title => (widget.isArabic ? widget.video['title_ar'] : widget.video['title_en'])?.toString() ?? _id;
+  bool get _replay => widget.video['mode'] == 'replay';
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+    VideoLibrary.markShown(_id); // remembered on this device, so the server can say "already watched"
+  }
+
+  Future<void> _resolve() async {
+    final f = await VideoLibrary.fileFor(_id);
+    if (!mounted) return;
+    setState(() {
+      _file = f;
+      _ready = true;
+    });
+  }
+
+  Future<void> _pickFolder() async {
+    final dir = await FilePicker.getDirectoryPath();
+    if (dir == null) return;
+    await VideoLibrary.setVideosDir(dir);
+    await _resolve();
+  }
+
+  Future<void> _download() async {
+    try {
+      await VideoLibrary.download(Map<String, dynamic>.from(widget.video));
+      if (!mounted) return;
+      setState(() => _saved = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_t('انحفظ في فيديوهاتي', 'Saved to My Videos'))),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_t('تعذر التنزيل', 'Download failed'))),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final yt = (widget.video['youtube'] ?? '').toString();
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('$_label  ·  $_title', style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text(_t('القسم ${widget.video['section'] ?? ''}', 'Section ${widget.video['section'] ?? ''}'),
+                style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            if (_replay)
+              Text(_t('شفته قبل هيك بهالمحادثة', 'You watched this before'),
+                  style: const TextStyle(fontSize: 12, color: Colors.orange)),
+            const SizedBox(height: 8),
+            if (!_ready)
+              const Center(child: CircularProgressIndicator())
+            else if (_file == null && yt.isEmpty) ...[
+              Text(
+                _t('الفيديو غير موجود على هذا الجهاز. حدّد مجلد الفيديوهات من الـ USB.',
+                    'This video is not on this device. Pick the videos folder from the USB.'),
+                style: const TextStyle(fontSize: 13),
+              ),
+              TextButton(onPressed: _pickFolder, child: Text(_t('تحديد المجلد', 'Pick folder'))),
+            ] else ...[
+              if (_playing)
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: VideoSourceView(
+                    id: _id,
+                    localPath: _file?.path ?? '',
+                    youtube: (widget.video['youtube'] ?? '').toString(),
+                    keyPrefix: 'chat',
+                  ),
+                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => setState(() => _playing = !_playing),
+                    icon: Icon(_playing ? Icons.stop : Icons.play_arrow),
+                    label: Text(_playing ? _t('إيقاف', 'Stop') : _t('تشغيل', 'Play')),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _saved ? null : _download,
+                    icon: const Icon(Icons.download),
+                    label: Text(_saved ? _t('محفوظ', 'Saved') : _t('تنزيل إلى فيديوهاتي', 'Save to My Videos')),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
