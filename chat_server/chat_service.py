@@ -584,7 +584,11 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
                        else f"Videos for chapter {ch}, section {sec} ({len(vids)} parts):")
             else:
                 msg = (f"هاد فيديو شابتر {ch}، سكشن {sec}:" if arabic else f"Video for chapter {ch}, section {sec}:")
-        return {"ok": True, "reply": msg, "response": msg, "answer": msg, "mermaid": "", "has_diagram": False,
+        extra_mermaid = ""
+        if vid["mode"] != "missing" and any(k in low_q for k in ("diagram", "mermaid", "مخطط", "رسم")):
+            tpl = diagram_engine.pick_template(user_q)
+            if tpl: extra_mermaid = diagram_engine.template_code(tpl)
+        return {"ok": True, "reply": msg, "response": msg, "answer": msg, "mermaid": extra_mermaid, "has_diagram": bool(extra_mermaid),
                 "provider": "video", "videos": vids if vid["mode"] != "missing" else [], "video_mode": vid["mode"]}
     if vid and vid["mode"] == "offer":
         video_offer = {"videos": vid["videos"]}

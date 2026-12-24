@@ -240,17 +240,17 @@ async def _chapter_task(ch: int, need: int, q_type: str, rng: random.Random, ser
     _take(pool)                                   # 1) instant: previously verified questions
     if len(picked) < need:                        # 2) generate the shortfall (+ extras for the pool)
         try:
-            chunks = await asyncio.wait_for(asyncio.to_thread(material_search.chapter_chunks, ch, 3, rng), 5)
+            chunks = await asyncio.wait_for(asyncio.to_thread(material_search.chapter_chunks, ch, 3, rng), 3)
         except Exception:
             chunks = []
         b = [q for q in bank() if q["chapter"] == ch]
         seeds = sorted(b, key=_difficulty_score, reverse=True)[:8]
         rng.shuffle(seeds)
         try:
-            cands = await asyncio.wait_for(_generate_candidates(ch, max(3, need - len(picked) + 2), q_type, chunks, seeds), 10)
+            cands = await asyncio.wait_for(_generate_candidates(ch, max(3, need - len(picked) + 2), q_type, chunks, seeds), 7)
             known = {_key(q) for q in b} | served | {_key(p) for p in picked}
             cands = [c for c in cands if _key(c) not in known]
-            good = await asyncio.wait_for(_verify(ch, cands), 5)
+            good = await asyncio.wait_for(_verify(ch, cands), 4)
         except Exception as exc:
             print(f"[quiz_engine] ch={ch} gen/verify err={type(exc).__name__}: {exc}", flush=True)
             good = []

@@ -87,16 +87,13 @@ class _ChatVideoCardState extends State<ChatVideoCard> {
 
   Future<void> _download(Map<String, dynamic> v) async {
     final id = v['id'].toString();
-    var message = _t('انحفظ في فيديوهاتي', 'Saved to My Videos');
     try {
       await VideoLibrary.download(Map<String, dynamic>.from(v));
       _saved.add(id);
     } catch (_) {
-      message = _t('تعذر التنزيل', 'Download failed');
     }
     if (!mounted) return;
     setState(() {});
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
