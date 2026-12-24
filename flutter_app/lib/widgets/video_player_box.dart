@@ -51,7 +51,7 @@ class VideoPlayerBox extends StatefulWidget {
   final String? chatPoolKey;
   final VoidCallback? onEvicted;
   final bool autoPlay;
-  const VideoPlayerBox({super.key, required this.source, this.chatPoolKey, this.onEvicted});
+  const VideoPlayerBox({super.key, required this.source, this.chatPoolKey, this.onEvicted, this.autoPlay = true});
 
   @override
   State<VideoPlayerBox> createState() => _VideoPlayerBoxState();
