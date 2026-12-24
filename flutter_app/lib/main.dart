@@ -2138,6 +2138,10 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
         final answerText = (data['answer'] ?? data['response'] ?? '').toString().trim();
         var replyText = answerText;
+        final replyMermaid = (data['mermaid'] ?? '').toString().trim();
+        if (replyMermaid.isNotEmpty && !replyText.contains('```mermaid')) {
+          replyText = '$replyText\n\n```mermaid\n$replyMermaid\n```'.trim();
+        }
         var rawVideos = data['videos'];
         final offer = data['video_offer'];
         if ((rawVideos is! List || rawVideos.isEmpty) && offer is Map && offer['videos'] is List) {
