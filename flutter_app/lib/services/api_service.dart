@@ -18,7 +18,7 @@ const String kVideoWorkerUrl =
 const String kDefaultBackendUrl = kChatBackendUrl;
 /// Quiz server (ROLE=quiz on Render). Override: --dart-define=QUIZ_URL=...
 const String kQuizBackendUrl =
-    String.fromEnvironment('QUIZ_URL', defaultValue: 'https://net-ai-quiz.onrender.com');
+    String.fromEnvironment('QUIZ_URL', defaultValue: 'https://net-ai-backend.onrender.com');
 
 /// Writable folder for downloaded videos (Linux, Windows, Android).
 Future<Directory> appVideosDir() async {

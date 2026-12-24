@@ -1,5 +1,7 @@
-// Picks the right player for an entry: local file (USB) first, otherwise the YouTube link.
-// Every call site builds its own instance, so chat / My Videos / Videos never share a player.
+// Picks the player: local USB file first; YouTube uses the in-app player on desktop,
+// and the embedded WebView on Android/iOS.
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'video_player_box.dart';
@@ -10,13 +12,24 @@ class VideoSourceView extends StatelessWidget {
   final String localPath; // may be empty
   final String youtube; // may be empty
   final String keyPrefix;
-  const VideoSourceView({super.key, required this.id, required this.localPath, required this.youtube, required this.keyPrefix});
+  final VoidCallback? onChatEvicted;
+  const VideoSourceView({
+    super.key,
+    required this.id,
+    required this.localPath,
+    required this.youtube,
+    required this.keyPrefix,
+    this.onChatEvicted,
+  });
 
   @override
   Widget build(BuildContext context) {
     if (localPath.isNotEmpty) {
-      return VideoPlayerBox(key: ValueKey('${keyPrefix}_local_$id'), path: localPath);
+      return VideoPlayerBox(key: ValueKey('${keyPrefix}_local_$id'), source: localPath, chatPoolKey: keyPrefix == 'chat' ? 'chat_$id' : null, onEvicted: keyPrefix == 'chat' ? onChatEvicted : null);
     }
-    return YoutubeBox(key: ValueKey('${keyPrefix}_yt_$id'), url: youtube);
+    if (Platform.isAndroid || Platform.isIOS) {
+      return YoutubeBox(key: ValueKey('${keyPrefix}_web_$id'), url: youtube);
+    }
+    return VideoPlayerBox(key: ValueKey('${keyPrefix}_yt_$id'), source: youtube, chatPoolKey: keyPrefix == 'chat' ? 'chat_$id' : null, onEvicted: keyPrefix == 'chat' ? onChatEvicted : null);
   }
 }

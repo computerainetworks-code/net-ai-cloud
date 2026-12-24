@@ -122,7 +122,7 @@ def bank() -> List[dict]:
                 "question": str(q.get("question") or "").strip(), "answer": str(q.get("answer") or "").strip(),
                 "options": [str(o).strip() for o in (q.get("options") or [])] if qt == "mcq" else [],
                 "explanation": str(q.get("explanation") or "").strip(), "source": "audited_bank"}
-        if _shape_ok(item) and _key(item) not in seen:
+        if _shape_ok(item) and _clean_ok(item) and _key(item) not in seen:
             seen.add(_key(item))
             out.append(item)
     _BANK_CACHE["mtime"], _BANK_CACHE["items"] = mt, out
@@ -145,12 +145,14 @@ async def _gemini_text(prompt: str, system: str, timeout: float, max_tokens: int
                               "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens,
                                                    "responseMimeType": "application/json"}})
                     if r.status_code != 200:
+                        print(f"[quiz_engine] gemini {model} status={r.status_code} body={r.text[:160]}", flush=True)
                         continue
                     parts = ((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
                     txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
                     if txt:
                         return txt
-                except Exception:
+                except Exception as exc:
+                    print(f"[quiz_engine] gemini {model} err={type(exc).__name__}: {exc}", flush=True)
                     continue
     return ""
 
@@ -238,18 +240,19 @@ async def _chapter_task(ch: int, need: int, q_type: str, rng: random.Random, ser
     _take(pool)                                   # 1) instant: previously verified questions
     if len(picked) < need:                        # 2) generate the shortfall (+ extras for the pool)
         try:
-            chunks = await asyncio.wait_for(asyncio.to_thread(material_search.chapter_chunks, ch, 3, rng), 10)
+            chunks = await asyncio.wait_for(asyncio.to_thread(material_search.chapter_chunks, ch, 3, rng), 5)
         except Exception:
             chunks = []
         b = [q for q in bank() if q["chapter"] == ch]
         seeds = sorted(b, key=_difficulty_score, reverse=True)[:8]
         rng.shuffle(seeds)
         try:
-            cands = await asyncio.wait_for(_generate_candidates(ch, max(3, need - len(picked) + 3), q_type, chunks, seeds), 20)
+            cands = await asyncio.wait_for(_generate_candidates(ch, max(3, need - len(picked) + 2), q_type, chunks, seeds), 10)
             known = {_key(q) for q in b} | served | {_key(p) for p in picked}
             cands = [c for c in cands if _key(c) not in known]
-            good = await asyncio.wait_for(_verify(ch, cands), 14)
-        except Exception:
+            good = await asyncio.wait_for(_verify(ch, cands), 5)
+        except Exception as exc:
+            print(f"[quiz_engine] ch={ch} gen/verify err={type(exc).__name__}: {exc}", flush=True)
             good = []
         pool.extend(good)
         _take(pool)
@@ -292,10 +295,15 @@ async def generate_quiz(count: int, chapters: List[int], q_type: str = "mixed") 
     for c, res in zip(chapters, results):
         chosen.extend(dict(q) for q in (res if isinstance(res, list) else []))
 
-    if len(chosen) < count:  # a chapter ran dry (tiny bank): top up from the other requested chapters, never off-chapter
+    if len(chosen) < count:  # a chapter ran dry: top up from requested chapters (and matching type first)
         have = {_key(q) for q in chosen}
-        extra_pool = sorted([q for q in bank() if q["chapter"] in chapters and _key(q) not in have],
-                            key=_difficulty_score, reverse=True)
+        typed_pool = [
+            q for q in bank()
+            if q["chapter"] in chapters
+            and _key(q) not in have
+            and (q_type == "mixed" or q.get("type") == q_type)
+        ]
+        extra_pool = sorted(typed_pool, key=_difficulty_score, reverse=True)
         for q in extra_pool:
             if len(chosen) >= count:
                 break
@@ -317,6 +325,10 @@ async def generate_quiz(count: int, chapters: List[int], q_type: str = "mixed") 
                 if chosen[idx]["type"] == other:
                     chosen[idx] = dict(spare.pop())
                     need -= 1
+    if q_type in ("mcq", "solve"):
+        matching = [q for q in chosen if q.get("type") == q_type]
+        if len(matching) >= count:
+            chosen = matching
     rng.shuffle(chosen)
     chosen = chosen[:count]
     for i, q in enumerate(chosen, 1):

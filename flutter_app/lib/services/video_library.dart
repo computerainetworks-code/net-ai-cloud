@@ -15,8 +15,13 @@ class VideoLibrary {
     final p = await SharedPreferences.getInstance();
     final saved = p.getString(_dirKey);
     if (saved != null && await Directory(saved).exists()) return saved;
-    final beside = Directory('${File(Platform.resolvedExecutable).parent.path}${_sep}videos');
-    return await beside.exists() ? beside.path : null;
+    var dir = File(Platform.resolvedExecutable).parent;
+    for (var i = 0; i < 8; i++) {
+      final candidate = Directory('${dir.path}${_sep}videos');
+      if (await candidate.exists()) return candidate.path;
+      dir = dir.parent;
+    }
+    return null;
   }
 
   static Future<void> setVideosDir(String path) async {

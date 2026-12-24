@@ -475,6 +475,14 @@ _SYS_PROMPT = (
 )
 
 
+_SYS_PROMPT += (
+    "\n- LISTED IS NOT EXPLAINED: if the material only names a section or topic (table of contents, outline, syllabus, heading) "
+    "and gives no actual explanation of it, apologise briefly, say it is listed but not explained in the course material you have, "
+    "and STOP. Do not explain it from your own knowledge and do not substitute another section. "
+    "This overrides the Socratic style."
+)
+
+
 def _verified_calcs(text: str) -> str:
     """Exact results from network_math_tool for CIDR/subnet questions (never trust the LLM with bit math)."""
     if _mt is None:
@@ -550,14 +558,32 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
     if vid and vid["mode"] in ("show", "replay", "missing"):
         vids = vid["videos"]
         if vid["mode"] == "missing" or not vids:
-            msg = ("ما لقيت فيديو جاهز لهذا الموضوع حالياً، بس أقدر أشرحه لك هنا." if arabic
-                   else "I couldn't find a ready video for this topic yet, but I can explain it here.")
+            req_sec = vid.get("requested_section") or vid.get("requested_video") or ""
+            if arabic:
+                msg = (
+                    f"بعتذر منك، ما في فيديو متوفر للسكشن/الفيديو ({req_sec}) حالياً — إما لأنه مش داخل ضمن الفيديوهات المعتمدة أو ملغي/ما إله شرح فيديو. "
+                    "إذا حابب أقول لك شو الفيديوهات المتوفرة فعلاً اسألني."
+                    if req_sec else
+                    "بعتذر منك، ما في فيديو متوفر لهذا القسم حالياً (قد يكون غير مشمول بالفيديوهات أو ملغي). إذا حابب أقول لك شو الفيديوهات المتوفرة فعلاً اسألني."
+                )
+            else:
+                msg = (
+                    f"Sorry, there is no available video for ({req_sec}) — it may not have a video lecture or may be excluded. "
+                    "Ask if you want the list of available videos."
+                    if req_sec else
+                    "Sorry, there is no available video for this section (it may be excluded or lack a video)."
+                )
         elif vid["mode"] == "replay":
-            msg = ("هاد الفيديو شفته قبل هيك بهالمحادثة. بدك أعرضه مرة ثانية؟" if arabic
-                   else "You already watched this video. Want to watch it again?")
+            msg = ("هاد الفيديو عرضته لك قبل هيك، وهيّو مرة ثانية:" if arabic
+                   else "You have seen this video before; here it is again:")
         else:
             sec = vids[0]["section"]
-            msg = (f"هاي فيديوهات القسم {sec}:" if arabic else f"Videos for section {sec}:")
+            ch = vids[0]["chapter"]
+            if len(vids) > 1:
+                msg = (f"هاي فيديوهات شابتر {ch}، سكشن {sec} ({len(vids)} أجزاء):" if arabic
+                       else f"Videos for chapter {ch}, section {sec} ({len(vids)} parts):")
+            else:
+                msg = (f"هاد فيديو شابتر {ch}، سكشن {sec}:" if arabic else f"Video for chapter {ch}, section {sec}:")
         return {"ok": True, "reply": msg, "response": msg, "answer": msg, "mermaid": "", "has_diagram": False,
                 "provider": "video", "videos": vids if vid["mode"] != "missing" else [], "video_mode": vid["mode"]}
     if vid and vid["mode"] == "offer":

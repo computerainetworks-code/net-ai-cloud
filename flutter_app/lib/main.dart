@@ -12,6 +12,9 @@ import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'services/api_service.dart';
+import 'services/video_library.dart';
+import 'widgets/chat_video_card.dart';
+import 'screens/my_videos_screen.dart';
 import 'widgets/slides_player.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -1062,6 +1065,7 @@ class ChatMessage {
   final bool isUser;
   final List<String> imagePaths;
   final DateTime createdAt;
+  final List<Map<String, dynamic>> videos;
 
   ChatMessage({
     required this.id,
@@ -1070,6 +1074,7 @@ class ChatMessage {
     List<String>? imagePaths,
     String? singleImagePath,
     DateTime? createdAt,
+    this.videos = const [],
   })  : imagePaths = imagePaths ??
             (singleImagePath != null && singleImagePath.isNotEmpty
                 ? [singleImagePath]
@@ -1082,6 +1087,7 @@ class ChatMessage {
         'isUser': isUser,
         'imagePaths': imagePaths,
         'createdAt': createdAt.toIso8601String(),
+        if (videos.isNotEmpty) 'videos': videos,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -1102,6 +1108,10 @@ class ChatMessage {
       isUser: json['isUser'] == true,
       imagePaths: mergedPaths,
       createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString()) ?? DateTime.now(),
+      videos: ((json['videos'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
     );
   }
 }
@@ -2107,6 +2117,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       final payload = <String, dynamic>{
         'question': text,
         'top_k': 5,
+        'shown_video_ids': await VideoLibrary.shownIds(),
         'image_base64': encodedImages.isNotEmpty ? encodedImages.first : null,
         if (sessionHistory.isNotEmpty) 'history': sessionHistory,
       };
@@ -2126,14 +2137,25 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
       if (resp.statusCode == 200) {
         final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
         final answerText = (data['answer'] ?? data['response'] ?? '').toString().trim();
+        var replyText = answerText;
+        var rawVideos = data['videos'];
+        final offer = data['video_offer'];
+        if ((rawVideos is! List || rawVideos.isEmpty) && offer is Map && offer['videos'] is List) {
+          rawVideos = offer['videos'];
+          replyText = '$answerText\n\n${_t('بدك تحضر فيديو يشرح هذا القسم؟', 'Want to watch a video about this section?')}';
+        }
+        final replyVideos = rawVideos is List
+            ? rawVideos.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+            : <Map<String, dynamic>>[];
         setState(() {
           session.messages.add(
             ChatMessage(
               id: '${DateTime.now().microsecondsSinceEpoch}_a',
-              text: answerText.isNotEmpty
-                  ? answerText
+              text: replyText.isNotEmpty
+                  ? replyText
                   : _t('لم يتم استلام نص من الخادم.', 'Empty response from server.'),
               isUser: false,
+              videos: replyVideos,
             ),
           );
           _isSending = false;
@@ -4841,6 +4863,24 @@ Card(
   }
 
   Widget _buildMessageBubble(ChatMessage msg) {
+    if (msg.videos.isEmpty) return _buildTextBubble(msg);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildTextBubble(msg),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: ChatVideoCard(key: ValueKey('videos_${msg.id}'), video: msg.videos, isArabic: widget.isArabic),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTextBubble(ChatMessage msg) {
     final isUser = msg.isUser;
     final isDark = widget.isDark;
     final rawText = msg.text.trim();
@@ -4988,7 +5028,7 @@ Card(
             child: _showVideosView
                 ? _buildVideosPageBody()
                 :_showMyVideosView
-     ? _buildMyVideosPageBody()
+     ? MyVideosScreen(key: const PageStorageKey('my_videos_screen'), isArabic: widget.isArabic)
      : _showQuizView
                     ? _buildQuizBody()
                 : Column(
@@ -5255,20 +5295,67 @@ Card(
       });
 
       http.Response? resp;
-      for (final path in ['/quiz', '/generate-quiz', '/quiz/generate', '/generate_quiz']) {
-        final candidate = await http
-            .post(
-              Uri.parse('${widget.backendUrl}$path'),
-              headers: {'Content-Type': 'application/json'},
-              body: payload,
-            )
-            .timeout(const Duration(seconds: 150));
-        resp = candidate;
-        if (candidate.statusCode != 404) break;
+      const retryDelays = [3, 6, 10, 15, 15, 20];
+      bool allNotFound = false;
+
+      for (int attempt = 0; attempt <= retryDelays.length; attempt++) {
+        if (!mounted) return;
+        bool sawNon404 = false;
+        resp = null;
+        allNotFound = false;
+
+        for (final path in ['/quiz', '/generate-quiz', '/quiz/generate', '/generate_quiz']) {
+          try {
+            final candidate = await http
+                .post(
+                  Uri.parse('$kQuizBackendUrl$path'),
+                  headers: {'Content-Type': 'application/json'},
+                  body: payload,
+                )
+                .timeout(const Duration(seconds: 90));
+            resp = candidate;
+            if (candidate.statusCode != 404) {
+              sawNon404 = true;
+              break;
+            }
+          } catch (_) {
+            resp = null;
+          }
+        }
+
+        if (!mounted) return;
+
+        if (resp != null && resp.statusCode == 200) {
+          break;
+        }
+
+        final isBusyStatus = resp != null &&
+            (resp.statusCode == 502 || resp.statusCode == 503 || resp.statusCode == 504 || resp.statusCode == 429);
+        final isTransientError = resp == null || isBusyStatus;
+
+        if (!sawNon404 && resp != null && resp.statusCode == 404) {
+          allNotFound = true;
+          break;
+        }
+
+        if (isTransientError && attempt < retryDelays.length) {
+          final waitSec = retryDelays[attempt];
+          setState(() {
+            _quizError = _t(
+              'السيرفر مشغول أو يتأخر حالياً، جاري الانتظار وإعادة المحاولة (${attempt + 1}/${retryDelays.length})...',
+              'Server is busy or delayed; waiting to retry (${attempt + 1}/${retryDelays.length})...',
+            );
+          });
+          await Future.delayed(Duration(seconds: waitSec));
+          continue;
+        }
+
+        break;
       }
 
-      if (!mounted || resp == null) return;
-      if (resp.statusCode == 200) {
+      if (!mounted) return;
+
+      if (resp != null && resp.statusCode == 200) {
         final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
         final qs = (decoded is Map && decoded['questions'] is List)
             ? (decoded['questions'] as List)
@@ -5279,6 +5366,7 @@ Card(
           _quizQuestions = qs;
           _selectedMcqAnswers.clear();
           _revealedAnswers.clear();
+          _quizError = null;
           _isGeneratingQuiz = false;
           if (qs.isEmpty) {
             _quizError = _t(
@@ -5287,11 +5375,19 @@ Card(
             );
           }
         });
+      } else if (allNotFound || (resp != null && resp.statusCode == 404)) {
+        setState(() {
+          _quizError = _t(
+            'نعتذر، توليد الكويز غير متاح حالياً.',
+            'Sorry, quiz generation is currently unavailable.',
+          );
+          _isGeneratingQuiz = false;
+        });
       } else {
         setState(() {
           _quizError = _t(
-            'تعذر توليد الكويز (رمز ${resp!.statusCode}): ${resp.body}',
-            'Failed to generate quiz (status ${resp!.statusCode}): ${resp.body}',
+            'السيرفر ما زال مشغولاً ولم يرد بعد عدة محاولات. جرّب مرة ثانية بعد قليل.',
+            'Server remained busy after multiple retries. Please try again shortly.',
           );
           _isGeneratingQuiz = false;
         });

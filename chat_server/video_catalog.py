@@ -113,7 +113,10 @@ def _keyword_hits(text: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]
 
 
 def decide(question: str, past_user_msgs: Iterable[str], shown_ids: List[str]) -> Optional[Dict[str, Any]]:
-    items = load()
+    items = [
+        v for v in load()
+        if str(v.get("youtube") or "").strip().startswith(("https://", "http://", "local:"))
+    ]
     if not items:
         return None
     ref = ref_of(question)
@@ -126,7 +129,9 @@ def decide(question: str, past_user_msgs: Iterable[str], shown_ids: List[str]) -
         else:
             matched = _keyword_hits(question, items)
         if not matched:
-            return {"mode": "missing", "videos": []}
+            sec_req = ref.get("section") if ref else None
+            vid_req = ref.get("video") if ref else None
+            return {"mode": "missing", "videos": [], "requested_section": sec_req, "requested_video": vid_req}
         vids = [public(v, str(v["id"]) in shown_ids) for v in matched]
         mode = "replay" if all(v["shown"] for v in vids) else "show"
         return {"mode": mode, "videos": vids}

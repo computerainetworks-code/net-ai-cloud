@@ -1,26 +1,14 @@
-// Chat card for ONE section that may have several parts (1st part, 2nd part ...).
-// ONE player for the whole card: pressing another part pauses/disposes the current one
-// (its position is saved) and starts the chosen part from where it was left.
-// Download saves each part on its own.
+// Chat card for one section (one or more parts). ONE player per card: choosing another part
+// stops the current one, and each part resumes where it was stopped.
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../services/video_library.dart';
 import 'video_source_view.dart';
 
-/// Accepts a single video map OR a list of maps (the server sends a list for a section).
-List<Map<String, dynamic>> _asVideoList(dynamic v) {
-  if (v is List) {
-    return v.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-  }
-  if (v is Map) return [Map<String, dynamic>.from(v)];
-  return <Map<String, dynamic>>[];
-}
-
 class ChatVideoCard extends StatefulWidget {
-  final dynamic video;
+  final List<Map<String, dynamic>> video;
   final bool isArabic;
   const ChatVideoCard({super.key, required this.video, required this.isArabic});
 
@@ -28,92 +16,108 @@ class ChatVideoCard extends StatefulWidget {
   State<ChatVideoCard> createState() => _ChatVideoCardState();
 }
 
+
+Future<void> _openFullscreenVideo(BuildContext context, String id, String title, String? youtube, String keyPrefix, {String localPath = ''}) async {
+  await showDialog<void>(
+    context: context,
+    barrierColor: Colors.black87,
+    builder: (ctx) => Dialog(
+      insetPadding: const EdgeInsets.all(12),
+      backgroundColor: Colors.black,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white),
+                onPressed: () => Navigator.of(ctx).pop(),
+              ),
+            ],
+          ),
+          SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.72,
+            child: VideoSourceView(
+              id: id,
+              localPath: localPath,
+              youtube: youtube ?? '',
+              keyPrefix: '${keyPrefix}_fs',
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class _ChatVideoCardState extends State<ChatVideoCard> {
   final Map<String, File?> _files = {};
   final Set<String> _saved = {};
-  String? _playingId;
-  int _playToken = 0;
-
-  List<Map<String, dynamic>> get _parts => _asVideoList(widget.video);
+  String? _activeId;
 
   String _t(String ar, String en) => widget.isArabic ? ar : en;
 
   @override
   void initState() {
     super.initState();
-    _resolveAll();
-    for (final v in _parts) {
-      VideoLibrary.markShown(v['id'].toString());
-    }
+    _resolve();
   }
 
-  Future<void> _resolveAll() async {
-    for (final v in _parts) {
+  Future<void> _resolve() async {
+    for (final v in widget.video) {
       final id = v['id'].toString();
+      await VideoLibrary.markShown(id);
       _files[id] = await VideoLibrary.fileFor(id);
     }
+    final mine = await VideoLibrary.myVideos();
+    _saved.addAll(mine.map((e) => e['id'].toString()));
     if (mounted) setState(() {});
-  }
-
-  void _togglePart(String id) {
-    setState(() {
-      if (_playingId == id) {
-        _playingId = null; // stop: disposes the box and saves its position
-      } else {
-        _playingId = id; // switch: previous box disposed (position saved), new one starts
-        _playToken++;
-      }
-    });
-  }
-
-  String _titleOf(Map<String, dynamic> v) =>
-      (widget.isArabic ? v['title_ar'] : v['title_en'])?.toString() ?? v['id'].toString();
-
-  Future<void> _pickFolder() async {
-    final dir = await FilePicker.getDirectoryPath();
-    if (dir == null) return;
-    await VideoLibrary.setVideosDir(dir);
-    await _resolveAll();
   }
 
   Future<void> _download(Map<String, dynamic> v) async {
     final id = v['id'].toString();
+    var message = _t('انحفظ في فيديوهاتي', 'Saved to My Videos');
     try {
       await VideoLibrary.download(Map<String, dynamic>.from(v));
-      if (!mounted) return;
-      setState(() => _saved.add(id));
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_t('انحفظ في فيديوهاتي', 'Saved to My Videos'))),
-      );
+      _saved.add(id);
     } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_t('تعذر التنزيل', 'Download failed'))),
-      );
+      message = _t('تعذر التنزيل', 'Download failed');
     }
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
   Widget build(BuildContext context) {
-    final parts = _parts;
+    final parts = widget.video;
     if (parts.isEmpty) return const SizedBox.shrink();
-    final chapter = parts.first['chapter'];
-    final section = parts.first['section'];
-
     Map<String, dynamic>? active;
     for (final v in parts) {
-      if (v['id'].toString() == _playingId) active = v;
+      if (v['id'].toString() == _activeId) active = v;
     }
-
     return Card(
-      margin: const EdgeInsets.symmetric(vertical: 6),
+      margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              _t('CH $chapter  ·  القسم $section', 'CH $chapter  ·  Section $section'),
+              _t('شابتر ${parts.first['chapter']}  ·  سكشن ${parts.first['section']}',
+                  'CH ${parts.first['chapter']}  ·  Section ${parts.first['section']}'),
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
@@ -121,44 +125,38 @@ class _ChatVideoCardState extends State<ChatVideoCard> {
               AspectRatio(
                 aspectRatio: 16 / 9,
                 child: VideoSourceView(
-                  key: ValueKey('chat_${section}_$_playToken'),
                   id: active['id'].toString(),
                   localPath: _files[active['id'].toString()]?.path ?? '',
                   youtube: (active['youtube'] ?? '').toString(),
                   keyPrefix: 'chat',
+                  onChatEvicted: () {
+                    if (mounted) setState(() => _activeId = null);
+                  },
                 ),
               ),
-            for (final v in parts) ...[
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _titleOf(v),
-                      style: TextStyle(
-                        fontWeight: v['id'].toString() == _playingId ? FontWeight.bold : FontWeight.normal,
-                      ),
-                    ),
-                  ),
-                  if (_files[v['id'].toString()] == null && (v['youtube'] ?? '').toString().isEmpty)
-                    TextButton(onPressed: _pickFolder, child: Text(_t('مجلد', 'Folder')))
-                  else ...[
-                    IconButton(
-                      tooltip: v['id'].toString() == _playingId ? _t('إيقاف', 'Stop') : _t('تشغيل', 'Play'),
-                      onPressed: () => _togglePart(v['id'].toString()),
-                      icon: Icon(v['id'].toString() == _playingId ? Icons.stop : Icons.play_arrow),
-                    ),
-                    IconButton(
-                      tooltip: _saved.contains(v['id'].toString())
-                          ? _t('محفوظ', 'Saved')
-                          : _t('تنزيل إلى فيديوهاتي', 'Save to My Videos'),
-                      onPressed: _saved.contains(v['id'].toString()) ? null : () => _download(v),
-                      icon: Icon(_saved.contains(v['id'].toString()) ? Icons.check : Icons.download),
-                    ),
-                  ],
-                ],
+            for (final v in parts)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                selected: v['id'].toString() == _activeId,
+                leading: IconButton(
+                  icon: Icon(v['id'].toString() == _activeId ? Icons.stop_circle : Icons.play_circle_fill),
+                  onPressed: (_files[v['id'].toString()] == null && (v['youtube'] ?? '').toString().isEmpty)
+                      ? null
+                      : () => setState(() {
+                            _activeId = v['id'].toString() == _activeId ? null : v['id'].toString();
+                          }),
+                ),
+                title: Text((widget.isArabic ? v['title_ar'] : v['title_en'])?.toString() ?? v['id'].toString()),
+                subtitle: parts.length > 1
+                    ? Text(_t('الجزء ${parts.indexOf(v) + 1}', 'Part ${parts.indexOf(v) + 1}'))
+                    : null,
+                trailing: IconButton(
+                  tooltip: _t('تنزيل إلى فيديوهاتي', 'Save to My Videos'),
+                  icon: Icon(_saved.contains(v['id'].toString()) ? Icons.check : Icons.download),
+                  onPressed: _saved.contains(v['id'].toString()) ? null : () => _download(v),
+                ),
               ),
-            ],
           ],
         ),
       ),

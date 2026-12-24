@@ -12,3 +12,6 @@ flutter_app/build/
 flutter_app/.dart_tool/
 **/__pycache__/
 **/venv/
+
+*.before_fix
+*.bak

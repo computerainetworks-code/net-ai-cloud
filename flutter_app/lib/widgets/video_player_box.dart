@@ -1,99 +1,196 @@
-// One player box = one independent player. Chat, My Videos and the Videos tab each create their own.
-// Local files remember where they were paused (per file path), so reopening resumes from there.
+// One player box = one independent player (chat, My Videos and the Videos tab never share one).
+// Plays a local file, or a YouTube link the same way the Videos tab does (yt-dlp -> media_kit).
+// The position is remembered per video, so coming back to it resumes where it stopped.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class VideoResume {
   static final Map<String, Duration> _pos = {};
-  static Duration? of(String path) => _pos[path];
-  static void save(String path, Duration d) {
-    if (d > Duration.zero) _pos[path] = d;
+  static Duration? of(String key) => _pos[key];
+  static void save(String key, Duration d) {
+    if (d > const Duration(seconds: 1)) _pos[key] = d;
+  }
+}
+
+
+typedef StopChatPlayer = Future<void> Function();
+
+class ChatPlaybackPool {
+  static const int maxActive = 2;
+  static final List<String> _order = [];
+  static final Map<String, StopChatPlayer> _stoppers = {};
+
+  static Future<void> registerAndEvict(String key, StopChatPlayer stop) async {
+    _stoppers[key] = stop;
+    _order.remove(key);
+    _order.add(key);
+    while (_order.length > maxActive) {
+      final oldestKey = _order.removeAt(0);
+      final stopper = _stoppers.remove(oldestKey);
+      if (stopper != null) {
+        try {
+          await stopper();
+        } catch (_) {}
+      }
+    }
+  }
+
+  static void unregister(String key) {
+    _order.remove(key);
+    _stoppers.remove(key);
   }
 }
 
 class VideoPlayerBox extends StatefulWidget {
-  final String path;
-  const VideoPlayerBox({super.key, required this.path});
+  final String source; // local file path or YouTube URL
+  final String? chatPoolKey;
+  final VoidCallback? onEvicted;
+  const VideoPlayerBox({super.key, required this.source, this.chatPoolKey, this.onEvicted});
 
   @override
   State<VideoPlayerBox> createState() => _VideoPlayerBoxState();
 }
 
 class _VideoPlayerBoxState extends State<VideoPlayerBox> {
-  late final Player _player = Player();
-  late final VideoController _video = VideoController(_player);
-  String? _srt;
-  bool _cc = true;
+  Player? _player;
+  VideoController? _video;
+  StreamSubscription<Duration>? _posSub;
+  bool _loading = true;
+  String? _error;
+
+  bool get _isUrl => widget.source.startsWith('http');
 
   @override
   void initState() {
     super.initState();
-    final s = widget.path.replaceAll(RegExp(r'\.mp4$', caseSensitive: false), '.srt');
-    _srt = File(s).existsSync() ? s : null;
     _open();
+  }
+
+  Future<String> _resolve(String url) async {
+    final home = Platform.environment['HOME'] ?? '';
+    for (final bin in ['yt-dlp', '$home/.local/bin/yt-dlp', '/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp']) {
+      try {
+        final res = await Process.run(bin, [
+          '--no-playlist',
+          '--no-warnings',
+          '--extractor-args',
+          'youtube:player_client=android,web',
+          '-f',
+          'best[height<=720][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best',
+          '-g',
+          url,
+        ]).timeout(const Duration(seconds: 20));
+        if (res.exitCode == 0) {
+          final lines = res.stdout.toString().split('\n').map((s) => s.trim()).where((s) => s.startsWith('http'));
+          if (lines.isNotEmpty) return lines.first;
+        }
+      } catch (_) {}
+    }
+    return url; // mpv tries its own youtube support
   }
 
   Future<void> _open() async {
     try {
-      await _player.open(Media(widget.path), play: false);
-      final start = VideoResume.of(widget.path);
-      if (start != null) {
-        await _player.stream.duration
-            .firstWhere((d) => d > Duration.zero)
-            .timeout(const Duration(seconds: 10), onTimeout: () => Duration.zero);
-        await _player.seek(start);
-      }
-      if (_srt != null) await _player.setSubtitleTrack(SubtitleTrack.uri(_srt!));
-      await _player.play();
-    } catch (_) {}
-  }
-
-  Future<void> _toggleCc() async {
-    setState(() => _cc = !_cc);
-    try {
-      await _player.setSubtitleTrack(
-        _cc && _srt != null ? SubtitleTrack.uri(_srt!) : SubtitleTrack.no(),
+      final target = _isUrl ? await _resolve(widget.source) : widget.source;
+      if (!mounted) return;
+      final player = Player();
+      final video = VideoController(
+        player,
+        configuration: VideoControllerConfiguration(enableHardwareAcceleration: !Platform.isLinux),
       );
-    } catch (_) {}
+      _player = player;
+      _video = video;
+      try {
+        final np = player.platform as dynamic;
+        await np.setProperty('ytdl', 'yes');
+        await np.setProperty('volume', '100');
+      } catch (_) {}
+      player.stream.error.listen((e) {
+        if (mounted) setState(() => _error = e);
+      });
+      final start = VideoResume.of(widget.source);
+      await player.open(Media(target), play: start == null);
+      if (!mounted) return;
+      setState(() => _loading = false);
+      if (start != null) {
+        for (var i = 0; i < 100 && mounted && player.state.duration == Duration.zero; i++) {
+          await Future.delayed(const Duration(milliseconds: 200));
+        }
+        if (!mounted) return;
+        await player.seek(start);
+        await player.play();
+      }
+      _posSub = player.stream.position.listen((p) => VideoResume.save(widget.source, p));
+      final poolKey = widget.chatPoolKey;
+      if (poolKey != null && poolKey.isNotEmpty) {
+        await ChatPlaybackPool.registerAndEvict(poolKey, () async {
+          VideoResume.save(widget.source, player.state.position);
+          await _posSub?.cancel();
+          _posSub = null;
+          await player.pause();
+          await player.dispose();
+          if (identical(_player, player)) {
+            _player = null;
+            _video = null;
+          }
+          if (mounted) {
+            widget.onEvicted?.call();
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = '$e';
+        });
+      }
+    }
   }
 
   @override
   void dispose() {
-    VideoResume.save(widget.path, _player.state.position);
-    _player.dispose();
+    final poolKey = widget.chatPoolKey;
+    if (poolKey != null && poolKey.isNotEmpty) {
+      ChatPlaybackPool.unregister(poolKey);
+    }
+    try {
+      if (_player != null) {
+        VideoResume.save(widget.source, _player!.state.position);
+      }
+    } catch (_) {}
+    _posSub?.cancel();
+    _player?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        // MaterialVideoControls includes play/pause, seek and the fullscreen button
-        Positioned.fill(child: Video(controller: _video, controls: MaterialVideoControls)),
-        if (_srt != null)
-          Positioned(
-            top: 4,
-            right: 4,
-            child: Material(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(8),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: _toggleCc,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Text(
-                    _cc ? 'CC ON' : 'CC OFF',
-                    style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
-                ),
+    final video = _video;
+    return Container(
+      color: Colors.black,
+      child: Stack(
+        children: [
+          if (video != null)
+            Positioned.fill(child: Video(controller: video, controls: AdaptiveVideoControls)),
+          if (_loading) const Center(child: CircularProgressIndicator()),
+          if (_error != null && _isUrl)
+            Positioned(
+              left: 8,
+              top: 8,
+              child: TextButton.icon(
+                onPressed: () => launchUrl(Uri.parse(widget.source), mode: LaunchMode.externalApplication),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('YouTube'),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
