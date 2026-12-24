@@ -304,7 +304,7 @@ _T["router"] = ("Router architecture", "مكونات الراوتر", (
     "    C --> D[Routing processor runs routing algorithms and builds the forwarding table]"))
 
 _RULES: List[Tuple[str, str]] = [
-    ("tcp_handshake", r"three[- ]?way|3[- ]?way|handshake|مصافح|هاندشيك|syn[- ]?ack|فتح اتصال"),
+    ("tcp_handshake", r"three[- ]?way|3[- ]?way|handshake|مصافح|هاندشيك|syn[- ]?ack|فتح اتصال|\btcp\b"),
     ("tcp_teardown", r"teardown|tear down|connection (close|closing|termination)|time[_ ]?wait|اغلاق الاتصال|إغلاق الاتصال|انهاء الاتصال|إنهاء الاتصال|\bfin\b"),
     ("gbn", r"go[- ]?back[- ]?n|\bgbn\b"),
     ("sr", r"selective[- ]?repeat"),

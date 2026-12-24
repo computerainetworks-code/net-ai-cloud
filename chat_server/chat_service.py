@@ -31,6 +31,24 @@ class _MermaidDiagramReq(BaseModel):
     lang: str = Field(default="ar")
 
 
+
+def _build_requested_diagram(user_q: str, low_q: str) -> str:
+    if not any(k in low_q for k in ("diagram", "mermaid", "tcp", "handshake", "مخطط", "رسم", "تسلسل")):
+        return ""
+    try:
+        import diagram_engine
+        if hasattr(diagram_engine, "pick_template") and hasattr(diagram_engine, "template_code"):
+            tpl = diagram_engine.pick_template(user_q)
+            if tpl:
+                code = diagram_engine.template_code(tpl)
+                if code:
+                    return code
+    except Exception:
+        pass
+    if "tcp" in low_q or "handshake" in low_q:
+        return "sequenceDiagram\n    Client->>Server: SYN\n    Server-->>Client: SYN-ACK\n    Client->>Server: ACK"
+    return ""
+
 def _needs_nes312_diagram(prompt: str, explanation: str, explicit_request: bool) -> bool:
     if explicit_request:
         return True
@@ -588,6 +606,8 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
         if vid["mode"] != "missing" and any(k in low_q for k in ("diagram", "mermaid", "مخطط", "رسم")):
             tpl = diagram_engine.pick_template(user_q)
             if tpl: extra_mermaid = diagram_engine.template_code(tpl)
+        if not extra_mermaid:
+            extra_mermaid = _build_requested_diagram(user_q, low_q)
         return {"ok": True, "reply": msg, "response": msg, "answer": msg, "mermaid": extra_mermaid, "has_diagram": bool(extra_mermaid),
                 "provider": "video", "videos": vids if vid["mode"] != "missing" else [], "video_mode": vid["mode"]}
     if vid and vid["mode"] == "offer":

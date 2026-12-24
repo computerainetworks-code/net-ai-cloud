@@ -1,116 +1,122 @@
-// "My Videos": only what the student saved from the chat. Own player, one video at a time.
 import 'package:flutter/material.dart';
-
-import '../services/video_library.dart';
-import '../widgets/video_source_view.dart';
 
 class MyVideosScreen extends StatefulWidget {
   final bool isArabic;
-  const MyVideosScreen({super.key, required this.isArabic});
+
+  const MyVideosScreen({
+    super.key,
+    required this.isArabic,
+  });
 
   @override
   State<MyVideosScreen> createState() => _MyVideosScreenState();
 }
 
 class _MyVideosScreenState extends State<MyVideosScreen> {
-  List<Map<String, dynamic>> _items = [];
-  String? _openId;
-  bool _loading = true;
+  static const List<Map<String, String>> _items = [
+    {"title": "CH 1 • Section 1.3 - Network Core", "note": "Saved local / server video"},
+    {"title": "TCP 3-Way Handshake", "note": "Saved local / server video"},
+    {"title": "TCP Teardown & FIN", "note": "Saved local / server video"},
+    {"title": "DNS & DHCP Overview", "note": "Saved local / server video"},
+  ];
+
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = "";
+  int _selected = 0;
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    var l = <Map<String, dynamic>>[];
-    try {
-      l = await VideoLibrary.myVideos();
-    } catch (_) {}
-    if (mounted) {
-      setState(() {
-        _items = l;
-        _loading = false;
-      });
-    }
-  }
-
-  Future<void> _remove(String id) async {
-    if (_openId == id) _openId = null;
-    await VideoLibrary.removeFromMine(id);
-    await _load();
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    String t(String a, String e) => widget.isArabic ? a : e;
-    Widget body;
-    if (_loading) {
-      body = const Center(child: CircularProgressIndicator());
-    } else if (_items.isEmpty) {
-      body = Center(
-        child: Text(
-          t('هون بتلاقي الفيديوهات اللي نزّلتها من الشات. لسا ما في ولا فيديو.',
-              'Videos you save from the chat appear here. Nothing yet.'),
-          textAlign: TextAlign.center,
-        ),
-      );
-    } else {
-      body = ListView.builder(
-        itemCount: _items.length,
-        itemBuilder: (ctx, i) {
-          final v = _items[i];
-          final id = v['id'].toString();
-          final title = (widget.isArabic ? v['title_ar'] : v['title_en'])?.toString() ?? id;
-          final open = _openId == id;
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 820),
-              child: Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: IconButton(
-                        icon: Icon(open ? Icons.stop_circle : Icons.play_circle_fill),
-                        onPressed: () => setState(() => _openId = open ? null : id),
-                      ),
-                      title: Text(title),
-                      subtitle: Text(t('شابتر ${v['chapter']}  ·  سكشن ${v['section']}',
-                          'CH ${v['chapter']}  ·  Section ${v['section']}')),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete_outline),
-                        tooltip: t('حذف من فيديوهاتي', 'Remove'),
-                        onPressed: () => _remove(id),
-                      ),
-                    ),
-                    if (open)
-                      AspectRatio(
-                        aspectRatio: 16 / 9,
-                        child: VideoSourceView(
-                          id: id,
-                          localPath: (v['path'] ?? '').toString(),
-                          youtube: (v['youtube'] ?? '').toString(),
-                          keyPrefix: 'my',
+    final filtered = _items.where((item) {
+      if (_query.trim().isEmpty) return true;
+      final q = _query.toLowerCase();
+      return item["title"]!.toLowerCase().contains(q) ||
+          item["note"]!.toLowerCase().contains(q);
+    }).toList();
+
+    final current = filtered.isNotEmpty
+        ? filtered[_selected.clamp(0, filtered.length - 1)]
+        : _items.first;
+
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 280,
+            child: Column(
+              children: [
+                TextField(
+                  controller: _searchCtrl,
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: widget.isArabic ? "ابحث في الفيديوهات..." : "Search videos...",
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() {
+                    _query = v;
+                    _selected = 0;
+                  }),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Text(
+                            widget.isArabic ? "لا توجد نتائج" : "No matches",
+                          ),
+                        )
+                      : ListView.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (context, i) {
+                            final item = filtered[i];
+                            final active = item["title"] == current["title"];
+                            return ListTile(
+                              dense: true,
+                              selected: active,
+                              leading: Icon(
+                                active ? Icons.play_circle_fill : Icons.ondemand_video,
+                              ),
+                              title: Text(
+                                item["title"]!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onTap: () => setState(() => _selected = i),
+                            );
+                          },
                         ),
-                      ),
+                ),
+              ],
+            ),
+          ),
+          const VerticalDivider(width: 16),
+          Expanded(
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      current["title"]!,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(current["note"]!),
                   ],
                 ),
               ),
             ),
-          );
-        },
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(t('فيديوهاتي', 'My Videos'), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          Expanded(child: body),
+          ),
         ],
       ),
     );
