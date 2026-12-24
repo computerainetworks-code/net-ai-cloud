@@ -50,6 +50,7 @@ class VideoPlayerBox extends StatefulWidget {
   final String source; // local file path or YouTube URL
   final String? chatPoolKey;
   final VoidCallback? onEvicted;
+  final bool autoPlay;
   const VideoPlayerBox({super.key, required this.source, this.chatPoolKey, this.onEvicted});
 
   @override
@@ -114,7 +115,7 @@ class _VideoPlayerBoxState extends State<VideoPlayerBox> {
         if (mounted) setState(() => _error = e);
       });
       final start = VideoResume.of(widget.source);
-      await player.open(Media(target), play: start == null);
+      await player.open(Media(target), play: widget.autoPlay && start == null);
       if (!mounted) return;
       setState(() => _loading = false);
       if (start != null) {
@@ -123,7 +124,7 @@ class _VideoPlayerBoxState extends State<VideoPlayerBox> {
         }
         if (!mounted) return;
         await player.seek(start);
-        await player.play();
+        if (widget.autoPlay) await player.play();
       }
       _posSub = player.stream.position.listen((p) => VideoResume.save(widget.source, p));
       final poolKey = widget.chatPoolKey;

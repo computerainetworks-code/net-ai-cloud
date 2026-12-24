@@ -13,6 +13,7 @@ class VideoSourceView extends StatelessWidget {
   final String youtube; // may be empty
   final String keyPrefix;
   final VoidCallback? onChatEvicted;
+  final bool autoPlay;
   const VideoSourceView({
     super.key,
     required this.id,
@@ -20,16 +21,17 @@ class VideoSourceView extends StatelessWidget {
     required this.youtube,
     required this.keyPrefix,
     this.onChatEvicted,
+    this.autoPlay = true,
   });
 
   @override
   Widget build(BuildContext context) {
     if (localPath.isNotEmpty) {
-      return VideoPlayerBox(key: ValueKey('${keyPrefix}_local_$id'), source: localPath, chatPoolKey: keyPrefix == 'chat' ? 'chat_$id' : null, onEvicted: keyPrefix == 'chat' ? onChatEvicted : null);
+      return VideoPlayerBox(key: ValueKey('${keyPrefix}_local_$id'), autoPlay: autoPlay, source: localPath, chatPoolKey: keyPrefix == 'chat' ? 'chat_$id' : null, onEvicted: keyPrefix == 'chat' ? onChatEvicted : null);
     }
     if (Platform.isAndroid || Platform.isIOS) {
       return YoutubeBox(key: ValueKey('${keyPrefix}_web_$id'), url: youtube);
     }
-    return VideoPlayerBox(key: ValueKey('${keyPrefix}_yt_$id'), source: youtube, chatPoolKey: keyPrefix == 'chat' ? 'chat_$id' : null, onEvicted: keyPrefix == 'chat' ? onChatEvicted : null);
+    return VideoPlayerBox(key: ValueKey('${keyPrefix}_yt_$id'), autoPlay: autoPlay, source: youtube, chatPoolKey: keyPrefix == 'chat' ? 'chat_$id' : null, onEvicted: keyPrefix == 'chat' ? onChatEvicted : null);
   }
 }

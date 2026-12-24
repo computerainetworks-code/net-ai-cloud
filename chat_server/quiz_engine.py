@@ -223,43 +223,65 @@ async def _verify(ch: int, cands: List[dict]) -> List[dict]:
 async def _chapter_task(ch: int, need: int, q_type: str, rng: random.Random, served: set) -> List[dict]:
     picked: List[dict] = []
 
-    def _take(src: List[dict]):
+    def _take(src: List[dict], allow_served: bool = False):
         for q in list(src):
             if len(picked) >= need:
                 return
-            if q_type != "mixed" and q["type"] != q_type:
+            if q_type != "mixed" and q.get("type") != q_type:
                 continue
             k = _key(q)
-            if k in served or k in {_key(p) for p in picked}:
+            if (not allow_served and k in served) or k in {_key(p) for p in picked}:
                 continue
-            picked.append(q)
-            src.remove(q)
+            picked.append(dict(q))
+            if src is _POOL[ch] and q in src:
+                src.remove(q)
 
-    pool = _POOL[ch]
-    rng.shuffle(pool)
-    _take(pool)                                   # 1) instant: previously verified questions
-    if len(picked) < need:                        # 2) generate the shortfall (+ extras for the pool)
-        try:
-            chunks = await asyncio.wait_for(asyncio.to_thread(material_search.chapter_chunks, ch, 3, rng), 3)
-        except Exception:
-            chunks = []
-        b = [q for q in bank() if q["chapter"] == ch]
-        seeds = sorted(b, key=_difficulty_score, reverse=True)[:8]
-        rng.shuffle(seeds)
-        try:
-            cands = await asyncio.wait_for(_generate_candidates(ch, max(3, need - len(picked) + 2), q_type, chunks, seeds), 7)
-            known = {_key(q) for q in b} | served | {_key(p) for p in picked}
-            cands = [c for c in cands if _key(c) not in known]
-            good = await asyncio.wait_for(_verify(ch, cands), 4)
-        except Exception as exc:
-            print(f"[quiz_engine] ch={ch} gen/verify err={type(exc).__name__}: {exc}", flush=True)
-            good = []
-        pool.extend(good)
+    # 1) Always try live generation first for the requested chapter & type
+    try:
+        chunks = await asyncio.wait_for(asyncio.to_thread(material_search.chapter_chunks, ch, 3, rng), 4)
+    except Exception:
+        chunks = []
+    b = [q for q in bank() if q["chapter"] == ch]
+    seeds = sorted(b, key=_difficulty_score, reverse=True)[:8]
+    rng.shuffle(seeds)
+
+    generated_good: List[dict] = []
+    try:
+        gen_target = max(need + 1, 3)
+        cands = await asyncio.wait_for(_generate_candidates(ch, gen_target, q_type, chunks, seeds), 20)
+        known = {_key(q) for q in b} | served | {_key(p) for p in picked}
+        cands = [c for c in cands if _key(c) not in known]
+        good = await asyncio.wait_for(_verify(ch, cands), 12)
+        for q in good:
+            q.setdefault("source", "generated_verified")
+            q["chapter"] = ch
+        generated_good = good
+    except Exception as exc:
+        print(f"[quiz_engine] ch={ch} gen/verify err={type(exc).__name__}: {exc}", flush=True)
+
+    if generated_good:
+        _take(generated_good)
+        if len(generated_good) > 0:
+            _POOL[ch].extend(generated_good)
+            _save_pool()
+
+    # 2) If generation fell short (timeout/quota/filter), top up from verified pool first
+    if len(picked) < need:
+        pool = _POOL[ch]
+        rng.shuffle(pool)
         _take(pool)
-        _save_pool()
-    if len(picked) < need:                        # 3) fill from the audited bank, hardest first
-        hard = sorted([q for q in bank() if q["chapter"] == ch], key=lambda q: _difficulty_score(q) + rng.random() * 40, reverse=True)
-        _take(hard)
+
+    # 3) Last-resort safety net: bank (only when live generation + pool could not cover `need`)
+    if len(picked) < need:
+        hard = sorted(
+            [q for q in bank() if q["chapter"] == ch],
+            key=lambda q: _difficulty_score(q) + rng.random() * 40,
+            reverse=True,
+        )
+        _take(hard, allow_served=False)
+        if len(picked) < need:
+            _take(hard, allow_served=True)
+
     return picked
 
 
@@ -338,6 +360,6 @@ async def generate_quiz(count: int, chapters: List[int], q_type: str = "mixed") 
         "ok": True, "source": "nes312_grounded_hard", "difficulty": "hard", "question_type": q_type,
         "chapters": chapters, "requested": requested, "count": len(chosen),
         "generated": sum(1 for q in chosen if q["source"] == "generated_verified"),
-        "from_bank": sum(1 for q in chosen if q["source"] == "audited_bank"),
+        "from_bank": sum(1 for q in chosen if q.get("source") in ("audited_bank", "notebooklm_chapter_bank")),
         "elapsed_sec": round(time.time() - t0, 2), "questions": chosen, "quiz": chosen,
     }

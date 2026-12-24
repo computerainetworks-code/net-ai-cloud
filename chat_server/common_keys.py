@@ -28,6 +28,14 @@ def _ordered_quiz_gemini_keys() -> list[str]:
         v = str(os.environ.get(name) or "").strip().strip('"').strip("'")
         if v and v not in ordered:
             ordered.append(v)
+    try:
+        from ai_keys_manager import get_active_gemini_keys  # type: ignore
+        for k in (get_active_gemini_keys() or []):
+            ks = str(k or "").strip()
+            if ks and ks not in ordered:
+                ordered.append(ks)
+    except Exception:
+        pass
     return ordered
 
 
