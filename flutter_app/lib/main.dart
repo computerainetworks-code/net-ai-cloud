@@ -2450,12 +2450,10 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
     _mkPlayer = null;
     _mkVideoController = null;
     if (oldPlayer != null) {
-      try {
-        await oldPlayer.pause();
-      } catch (_) {}
-      try {
-        await oldPlayer.dispose();
-      } catch (_) {}
+      unawaited(() async {
+        try { await oldPlayer.pause(); } catch (_) {}
+        try { await oldPlayer.dispose(); } catch (_) {}
+      }());
     }
 
     if (!mounted) return;
@@ -2593,7 +2591,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               '-g',
               url,
             ],
-          ).timeout(const Duration(seconds: 3));
+          ).timeout(const Duration(milliseconds: 1200));
 
           if (res.exitCode == 0) {
             final lines = res.stdout
@@ -2672,7 +2670,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         }
       });
 
-      await player.open(Media(mediaTarget), play: true).timeout(const Duration(seconds: 5));
+      await player.open(Media(mediaTarget), play: true).timeout(const Duration(milliseconds: 2500));
       try {
         await player.setVolume(100);
         await player.setAudioTrack(AudioTrack.auto());
