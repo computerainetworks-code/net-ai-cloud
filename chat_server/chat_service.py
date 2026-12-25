@@ -569,7 +569,8 @@ async def ask_chat_endpoint(req: _AskChatReq) -> dict[str, Any]:
             msgs.append({"role": "assistant" if role in ("assistant", "model", "bot", "ai") else "user", "content": txt[:1500]})
 
     # ---- pre-recorded videos (never generated): explicit request -> cards; repeated section -> offer
-    shown_ids = [str(x) for x in (extra_data.get("shown_video_ids") or []) if str(x).strip()][:400]
+    # Keep replay detection scoped to the active chat conversation only
+    shown_ids = []
     past_user = [str(i.get("content") or i.get("text") or "") for i in raw_hist[-14:]
                  if isinstance(i, dict) and str(i.get("role") or i.get("sender") or "").lower() in ("user", "human")]
     vid = video_catalog.decide(user_q, past_user, shown_ids)

@@ -18,31 +18,51 @@ class VideoResume {
 }
 
 
-typedef StopChatPlayer = Future<void> Function();
+typedef PauseChatPlayer = Future<void> Function();
+typedef ResumeChatPlayer = Future<void> Function();
+
+class _ChatPoolEntry {
+  final PauseChatPlayer pause;
+  final ResumeChatPlayer? resume;
+  _ChatPoolEntry({required this.pause, this.resume});
+}
 
 class ChatPlaybackPool {
   static const int maxActive = 2;
   static final List<String> _order = [];
-  static final Map<String, StopChatPlayer> _stoppers = {};
+  static final Map<String, _ChatPoolEntry> _entries = {};
 
-  static Future<void> registerAndEvict(String key, StopChatPlayer stop) async {
-    _stoppers[key] = stop;
+  static Future<void> registerAndPauseOldest(
+    String key, {
+    required PauseChatPlayer pause,
+    ResumeChatPlayer? resume,
+  }) async {
+    _entries[key] = _ChatPoolEntry(pause: pause, resume: resume);
     _order.remove(key);
     _order.add(key);
     while (_order.length > maxActive) {
       final oldestKey = _order.removeAt(0);
-      final stopper = _stoppers.remove(oldestKey);
-      if (stopper != null) {
+      final entry = _entries.remove(oldestKey);
+      if (entry != null) {
         try {
-          await stopper();
+          await entry.pause();
         } catch (_) {}
       }
     }
   }
 
+  static Future<void> resumeIfPaused(String key) async {
+    final entry = _entries[key];
+    if (entry?.resume != null) {
+      try {
+        await entry!.resume!();
+      } catch (_) {}
+    }
+  }
+
   static void unregister(String key) {
     _order.remove(key);
-    _stoppers.remove(key);
+    _entries.remove(key);
   }
 }
 
@@ -129,20 +149,23 @@ class _VideoPlayerBoxState extends State<VideoPlayerBox> {
       _posSub = player.stream.position.listen((p) => VideoResume.save(widget.source, p));
       final poolKey = widget.chatPoolKey;
       if (poolKey != null && poolKey.isNotEmpty) {
-        await ChatPlaybackPool.registerAndEvict(poolKey, () async {
-          VideoResume.save(widget.source, player.state.position);
-          await _posSub?.cancel();
-          _posSub = null;
-          await player.pause();
-          await player.dispose();
-          if (identical(_player, player)) {
-            _player = null;
-            _video = null;
-          }
-          if (mounted) {
-            widget.onEvicted?.call();
-          }
-        });
+        await ChatPlaybackPool.registerAndPauseOldest(
+          poolKey,
+          pause: () async {
+            VideoResume.save(widget.source, player.state.position);
+            try { await player.pause(); } catch (_) {}
+            if (mounted) {
+              widget.onEvicted?.call();
+            }
+          },
+          resume: () async {
+            final saved = VideoResume.of(widget.source);
+            if (saved != null && saved > Duration.zero) {
+              try { await player.seek(saved); } catch (_) {}
+            }
+            try { await player.play(); } catch (_) {}
+          },
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -160,13 +183,25 @@ class _VideoPlayerBoxState extends State<VideoPlayerBox> {
     if (poolKey != null && poolKey.isNotEmpty) {
       ChatPlaybackPool.unregister(poolKey);
     }
-    try {
-      if (_player != null) {
-        VideoResume.save(widget.source, _player!.state.position);
-      }
-    } catch (_) {}
-    _posSub?.cancel();
-    _player?.dispose();
+    final player = _player;
+    final sub = _posSub;
+    _player = null;
+    _video = null;
+    _posSub = null;
+    if (player != null) {
+      try {
+        VideoResume.save(widget.source, player.state.position);
+      } catch (_) {}
+      unawaited(() async {
+        try { await sub?.cancel(); } catch (_) {}
+        try { await player.pause(); } catch (_) {}
+        try { await player.dispose(); } catch (_) {}
+      }());
+    } else {
+      unawaited(() async {
+        try { await sub?.cancel(); } catch (_) {}
+      }());
+    }
     super.dispose();
   }
 

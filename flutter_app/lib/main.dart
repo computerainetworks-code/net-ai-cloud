@@ -649,62 +649,47 @@ Widget build(BuildContext context) {
 }
 
 String _buildSmartTitle(String question, {required bool isArabic, int imageCount = 0}) {
-  final q = question.toLowerCase().trim();
-  final arQuestion = _hasArabicChars(question);
+    final isAr = isArabic;
+    if (imageCount > 0) return isArabic ? 'تحليل صورة ($imageCount)' : 'Image analysis ($imageCount)';
+    final raw = (question ?? '').toString().trim();
+    final secMatch = RegExp(r'(\d+\.\d+(?:\.\d+)?)').firstMatch(raw);
+    final chMatch = RegExp(r'(?:chapter|شابتر|ch)\s*(\d+)', caseSensitive: false).firstMatch(raw);
 
-  if (q.isEmpty && imageCount > 0) {
-    return (arQuestion || isArabic)
-        ? (imageCount == 1 ? 'سؤال من صورة' : 'سؤال من $imageCount صور')
-        : (imageCount == 1 ? 'Question from Image' : 'Question from $imageCount Images');
-  }
+    const topics = <String, String>{
+      'udp': 'UDP',
+      'tcp': 'TCP',
+      'http': 'HTTP',
+      'dns': 'DNS',
+      'link layer': 'Link Layer',
+      'transport': 'Transport Layer',
+      'network': 'Network Layer',
+      'routing': 'Routing',
+      'congestion': 'Congestion Control',
+      'socket': 'Sockets',
+    };
+    final low = raw.toLowerCase();
+    String topic = '';
+    for (final entry in topics.entries) {
+      if (low.contains(entry.key)) {
+        topic = entry.value;
+        break;
+      }
+    }
 
-  final hasTransport = q.contains('tcp') ||
-      q.contains('udp') ||
-      q.contains('نقل') ||
-      q.contains('transport') ||
-      q.contains('مؤقت') ||
-      q.contains('إعادة إرسال') ||
-      q.contains('rdt');
+    final parts = <String>[];
+    if (chMatch != null) parts.add('CH ${chMatch.group(1)}');
+    if (secMatch != null) parts.add('Sec ${secMatch.group(1)}');
+    if (topic.isNotEmpty) parts.add(topic);
+    if (parts.isNotEmpty) return parts.join(' · ');
 
-  final hasNetwork = q.contains('subnet') ||
-      q.contains('routing') ||
-      q.contains('router') ||
-      q.contains('راوتر') ||
-      q.contains('توجيه') ||
-      q.contains('cidr') ||
-      q.contains('ip');
-
-  if (hasTransport && hasNetwork) {
-    return arQuestion || isArabic
-        ? 'تكامل النقل والراوتر'
-        : 'Transport & Router Integration';
+    final cleaned = raw
+        .replaceAll(RegExp(r'^(هيدي|بدي|اعطيني|عطيني|سوي|شغل|فيديو|مقطع|لـ|عن|تاع)\s+', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return isAr ? 'محادثة جديدة' : 'New Chat';
+    final words = cleaned.split(' ').take(4).join(' ');
+    return words.length > 36 ? '${words.substring(0, 36).trim()}…' : words;
   }
-  if (hasTransport) {
-    return arQuestion || isArabic ? 'بروتوكولات وموثوقية النقل' : 'Transport & Reliability';
-  }
-  if (hasNetwork) {
-    return arQuestion || isArabic ? 'التوجيه وعنونة الشبكة' : 'Routing & Addressing';
-  }
-  if (q.contains('syllabus') ||
-      q.contains('سيلابس') ||
-      q.contains('مادة') ||
-      q.contains('عرفني')) {
-    return arQuestion || isArabic ? 'نظرة على مادة NES 312' : 'NES 312 Overview';
-  }
-
-  final cleanedWords = question
-      .replaceAll(RegExp(r'[؟?!.,،:؛()\[\]"\x27]'), ' ')
-      .split(RegExp(r'\s+'))
-      .where((w) => w.trim().length > 1)
-      .take(4)
-      .join(' ')
-      .trim();
-
-  if (cleanedWords.isNotEmpty) {
-    return cleanedWords;
-  }
-  return (arQuestion || isArabic) ? 'نقاش شبكات' : 'Network Discussion';
-}
 
 Future<bool> _hasCommand(String cmd) async {
   try {
@@ -1346,6 +1331,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
   final Map<String, String> _streamUrlCache = {};
   bool _depsPreparedOnce = false;
   VideoController? _mkVideoController;
+  Player? _myPlayer;
+  VideoController? _myVideoController;
   bool _isPreparingVideo = false;
   WebViewController? _inAppWebCtrl;
   Process? _mpvProc;
@@ -1606,8 +1593,8 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
 
       final isAr = widget.isArabic;
       final promptText = isAr
-          ? 'دكتور المادة، البريد الإلكتروني، شبكات الحاسوب، TCP، UDP، IP، DNS، HTTP، router، packet، socket.'
-          : 'Computer Networks NES 312, TCP, UDP, IP, DNS, HTTP, RTT, router, packet, socket, subnet.';
+          ? 'شابتر، سكشن، فيديو، بروتوكول، شبكة، TCP، UDP، IP، DNS، HTTP.'
+          : 'chapter, section, video, protocol, TCP, UDP, IP, DNS, HTTP, RTT.';
 
       final cpuCount = Platform.numberOfProcessors;
       final threads = (cpuCount >= 8 ? 6 : (cpuCount > 1 ? cpuCount - 1 : 2)).clamp(2, 8);
@@ -2591,7 +2578,7 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
               '-g',
               url,
             ],
-          ).timeout(const Duration(milliseconds: 1200));
+          ).timeout(const Duration(seconds: 4));
 
           if (res.exitCode == 0) {
             final lines = res.stdout
@@ -2670,7 +2657,18 @@ class _ChatHomeScreenState extends State<ChatHomeScreen> {
         }
       });
 
-      await player.open(Media(mediaTarget), play: true).timeout(const Duration(milliseconds: 2500));
+      try {
+        await player.open(Media(mediaTarget), play: true).timeout(const Duration(seconds: 8));
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _isPreparingVideo = false;
+            _videoStatusMessage = _t('تعذر تشغيل الفيديو: $e', 'Failed to play video: $e');
+          });
+        }
+        unawaited(() async { try { await player.dispose(); } catch (_) {} }());
+        return;
+      }
       try {
         await player.setVolume(100);
         await player.setAudioTrack(AudioTrack.auto());
@@ -3519,11 +3517,28 @@ void _playSoftAlertChime() {
     }
     final player = Player(configuration: PlayerConfiguration(vo: Platform.isLinux ? 'x11' : null));
     final ctrl = VideoController(player);
+    final prevMy = _myPlayer;
     setState(() {
-      _mkPlayer = player;
-      _mkVideoController = ctrl;
+      _myPlayer = null;
+      _myVideoController = null;
       _myVideoUrl = target;
       _videoStatusMessage = _t('جاري تشغيل: $topic', 'Playing: $topic');
+    });
+    if (prevMy != null) {
+      unawaited(() async {
+        try { await prevMy.pause(); } catch (_) {}
+        try { await prevMy.dispose(); } catch (_) {}
+      }());
+    }
+    if (!mounted) {
+      try {
+        await player.dispose();
+      } catch (_) {}
+      return;
+    }
+    setState(() {
+      _myPlayer = player;
+      _myVideoController = ctrl;
     });
     await player.open(Media(target), play: true);
   }

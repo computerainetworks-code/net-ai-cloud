@@ -19,7 +19,7 @@ _CACHE: Dict[str, Any] = {"mtime": 0.0, "items": []}
 _FULL_ID = re.compile(r"(?<![\d.])([1-6])\s*\.\s*([1-9])\s*\.\s*(\d{1,2})(?!\d)")
 _SEC_ID = re.compile(r"(?<![\d.])([1-6])\s*\.\s*([1-9])(?![\d.])")
 _CH_NUM = re.compile(r"(?:شابتر|شاب?تر|الفصل|فصل|chapter|ch\.?)\s*([1-6])(?!\d)", re.I)
-_SEC_NUM = re.compile(r"(?:سكشن|قسم|section|sec\.?)\s*([1-9](?:\.[1-9])?)(?![\d])", re.I)
+_SEC_NUM = re.compile(r"(?:سكشن|قسم|section|sec\.?)\s*([1-9](?:\.[1-9]){1,2})(?![\d])", re.I)
 _VIDEO_ASK = re.compile(r"فيديو|فيديوهات|video|شغّل|شغل|اعرض|play", re.I)
 
 
@@ -54,6 +54,40 @@ def parse_catalog(text: str) -> List[Dict[str, Any]]:
     return items
 
 
+
+# --- manifest url sync ---
+def _sync_manifest_urls(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    manifest_path = Path(__file__).resolve().parent.parent / "flutter_app" / "assets" / "videos_manifest.json"
+    if not manifest_path.exists():
+        return items
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        rows = data.get("videos") if isinstance(data, dict) else []
+    except Exception:
+        return items
+    by_code: Dict[str, str] = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        url = str(r.get("url") or "").strip()
+        if not url:
+            continue
+        for key in (r.get("code"), r.get("id")):
+            k = str(key or "").strip()
+            if k:
+                by_code[k] = url
+                parts = k.split(".")
+                if len(parts) == 3:
+                    by_code.setdefault(".".join(parts[:2]), url)
+    for item in items:
+        vid = str(item.get("id") or "").strip()
+        sec = str(item.get("section") or "").strip()
+        if vid in by_code:
+            item["youtube"] = by_code[vid]
+        elif sec in by_code and not str(item.get("youtube") or "").strip():
+            item["youtube"] = by_code[sec]
+    return items
+
 def load() -> List[Dict[str, Any]]:
     try:
         mt = CATALOG.stat().st_mtime
@@ -62,6 +96,7 @@ def load() -> List[Dict[str, Any]]:
     if _CACHE["mtime"] == mt and _CACHE["items"]:
         return _CACHE["items"]
     items = parse_catalog(CATALOG.read_text(encoding="utf-8"))
+    items = _sync_manifest_urls(items)
     _CACHE.update(mtime=mt, items=items)
     return items
 
@@ -126,7 +161,7 @@ def decide(question: str, past_user_msgs: Iterable[str], shown_ids: List[str]) -
     if not items:
         return None
     ref = ref_of(question)
-    asks_video = bool(_VIDEO_ASK.search(question or ""))
+    asks_video = bool(_VIDEO_ASK.search(question or "")) or bool(ref_of(question or ""))
     if asks_video:
         if ref and "video" in ref:
             matched = [v for v in items if str(v["id"]) == ref["video"]]
