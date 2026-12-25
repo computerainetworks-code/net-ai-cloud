@@ -557,6 +557,21 @@ def explanation(key: str, arabic: bool) -> str:
 _BLOCK_RX = re.compile(r"```mermaid\s*([\s\S]*?)```", re.I)
 
 
+
+def _sanitize_arabic_intro(text: str, arabic: bool, keys: List[str]) -> str:
+    if not arabic or not text:
+        return text
+    has_ar = any("\u0600" <= ch <= "\u06ff" for ch in text)
+    en_markers = ("Client sends", "Server responds", "sequence number", "handshake", "acknowledging")
+    if (not has_ar) or any(m.lower() in text.lower() for m in en_markers):
+        if "tcp_handshake" in keys:
+            return (
+                "1. يبدأ العميل بإرسال مقطع SYN برقم تسلسل ابتدائي x لطلب فتح الاتصال.\n"
+                "2. يرد الخادم بمقطع SYN-ACK لتأكيد x (ack = x+1) وإرسال رقم تسلسله y.\n"
+                "3. يرسل العميل ACK لتأكيد y (ack = y+1)، فما الذي يضمنه هذا الترتيب قبل إرسال البيانات؟"
+            )
+    return text
+
 def finalize_reply(question: str, reply: str, arabic: bool) -> Tuple[str, str]:
     """Returns (reply_text_with_fixed_diagram, mermaid_code).
     * template match  -> verified diagram replaces whatever the model drew (or is appended)
@@ -569,6 +584,7 @@ def finalize_reply(question: str, reply: str, arabic: bool) -> Tuple[str, str]:
         blocks = "".join(
             f"\n\n**{template_caption(k, arabic)}**\n```mermaid\n{template_code(k)}\n```\n\n{explanation(k, arabic)}"
             for k in keys)
+        stripped = _sanitize_arabic_intro(stripped, arabic, keys)
         return f"{stripped}{blocks}", template_code(keys[0])
 
     last_code = ""

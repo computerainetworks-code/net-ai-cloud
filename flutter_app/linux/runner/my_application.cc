@@ -34,6 +34,17 @@ static void my_application_activate(GApplication* application) {
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
   gtk_window_set_title(window, "net_ai_app");
+  {
+    const gchar* home = g_get_home_dir();
+    gchar* icon_path = g_build_filename(
+        home, ".local", "share", "icons", "hicolor", "256x256", "apps", "net-ai.png", NULL);
+    GError* icon_err = NULL;
+    if (g_file_test(icon_path, G_FILE_TEST_EXISTS)) {
+      gtk_window_set_icon_from_file(window, icon_path, &icon_err);
+      if (icon_err) g_clear_error(&icon_err);
+    }
+    g_free(icon_path);
+  }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

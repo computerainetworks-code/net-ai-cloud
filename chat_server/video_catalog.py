@@ -23,6 +23,12 @@ _SEC_NUM = re.compile(r"(?:سكشن|قسم|section|sec\.?)\s*([1-9](?:\.[1-9])?)
 _VIDEO_ASK = re.compile(r"فيديو|فيديوهات|video|شغّل|شغل|اعرض|play", re.I)
 
 
+
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+def _norm_text(s: str) -> str:
+    return (s or "").translate(_AR_DIGITS)
+
 def parse_catalog(text: str) -> List[Dict[str, Any]]:
     items = []
     for raw in text.splitlines():
@@ -62,7 +68,7 @@ def load() -> List[Dict[str, Any]]:
 
 def ref_of(text: str) -> Optional[Dict[str, str]]:
     """Returns {'video': '1.1.1'} or {'section': '1.1'} found in the text, or None."""
-    t = text or ""
+    t = _norm_text(text or "")
     m = _FULL_ID.search(t)
     if m:
         return {"video": f"{m.group(1)}.{m.group(2)}.{m.group(3)}"}
@@ -115,7 +121,7 @@ def _keyword_hits(text: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]
 def decide(question: str, past_user_msgs: Iterable[str], shown_ids: List[str]) -> Optional[Dict[str, Any]]:
     items = [
         v for v in load()
-        if str(v.get("youtube") or "").strip().startswith(("https://", "http://", "local:"))
+        if str(v.get("youtube") or "").strip().startswith(("https://", "http://", "local:", "file://")) or Path("videos", f"{v.get('id')}.mp4").exists()
     ]
     if not items:
         return None
@@ -125,7 +131,7 @@ def decide(question: str, past_user_msgs: Iterable[str], shown_ids: List[str]) -
         if ref and "video" in ref:
             matched = [v for v in items if str(v["id"]) == ref["video"]]
         elif ref and "section" in ref:
-            matched = [v for v in items if v.get("section") == ref["section"]]
+            matched = [v for v in items if v.get("section") == ref["section"]] or [v for v in items if str(v.get("id") or "").startswith(ref["section"] + ".")]
         else:
             matched = _keyword_hits(question, items)
         if not matched:

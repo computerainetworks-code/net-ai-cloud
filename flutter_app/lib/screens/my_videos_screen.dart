@@ -87,6 +87,29 @@ class _MyVideosScreenState extends State<MyVideosScreen> {
             width: 300,
             child: Column(
               children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      widget.isArabic ? "فيديوهاتي" : "My Videos",
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    Text(
+                      widget.isArabic
+                          ? "فيديوهات مولّدة من الشات حسب الشابتر والسكشن (مثال: 3.1 أو 5.2)"
+                          : "Chat-generated videos by chapter & section (e.g. 3.1 or 5.2)",
+                      maxLines: 2,
+                      softWrap: true,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     Expanded(
