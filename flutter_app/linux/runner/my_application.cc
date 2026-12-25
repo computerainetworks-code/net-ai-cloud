@@ -33,7 +33,8 @@ static void my_application_activate(GApplication* application) {
   // gtk_header_bar_set_show_close_button(header_bar, TRUE);
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
-  gtk_window_set_title(window, "net_ai_app");
+  gtk_window_set_title(window, "Net AI");
+  gtk_window_set_wmclass(window, "net_ai_app", "Net AI");
   {
     const gchar* home = g_get_home_dir();
     gchar* icon_path = g_build_filename(
