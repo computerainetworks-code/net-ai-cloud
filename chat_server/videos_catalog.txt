@@ -7,8 +7,8 @@
 1.4.1 | 1 | 1.4 | التأخير والفقدان والإنتاجية | Delay, Loss, and Throughput | https://youtu.be/81vIx2MdqSt | delay;loss;throughput;تأخير;فقدان;إنتاجية;نقل;queuing;propagation;transmission
 1.5.1 | 1 | 1.5 | طبقات البروتوكولات ونماذج الخدمة | Protocol Layers and Service Models | https://youtu.be/SN4DS6FC1n0 | layers;protocol layers;طبقات;encapsulation;تغليف;osi;tcp/ip
 2.1.1 | 2 | 2.1 | مبادئ تطبيقات الشبكة | Principles of Network Applications | https://youtu.be/nwI144wPGS0 | application;تطبيقات;client-server;p2p;socket;مبادئ التطبيقات
-2.2.1 | 2 | 2.2 | الويب و HTTP | Web and HTTP | https://youtu.be/So16kFv5SEk | http;web;ويب;request;response;طلب;استجابة;cookies;كوكيز;cache;كاش
-2.2.2 | 2 | 2.2 | RTT و HTTP المستمر | RTT and Persistent HTTP | https://youtu.be/yXEtSL15-bU | rtt;persistent;non-persistent;مستمر;غير مستمر;http;زمن الذهاب والإياب
+2.2.1 | 2 | 2.2 | الويب و HTTP | Web and HTTP | https://youtu.be/SoI6Kjmy5Ek | http;web;ويب;request;response;طلب;استجابة;cookies;كوكيز;cache;كاش
+2.2.2 | 2 | 2.2 | RTT و HTTP المستمر | RTT and Persistent HTTP | https://youtu.be/aXEt6LlS-bU | rtt;persistent;non-persistent;مستمر;غير مستمر;http;زمن الذهاب والإياب
 3.1.1 | 3 | 3.1 | خدمات طبقة النقل | Transport Layer Services | https://youtu.be/mAyKdPW4M3Y | transport;udp;tcp;خدمات النقل;طبقة النقل
 3.2.1 | 3 | 3.2 | التعددية وفك التعددية | Multiplexing and Demultiplexing | https://youtu.be/uB1sJpIM3j4 | multiplexing;demultiplexing;ports;تعددية;منافذ
 3.3.1 | 3 | 3.3 | النقل بدون اتصال UDP | Connectionless Transport UDP | https://youtu.be/TRlcCM0BkKM | udp;datagram;checksum;يو دي بي
@@ -20,6 +20,6 @@
 4.4.1 | 4 | 4.4 | التوجيه والجدولة | Routing and Forwarding | https://youtu.be/YgJPPJmbNPE | routing;ospf;bgp;توجيه
 5.2.1 | 5 | 5.2 | طبقة الربط | Link Layer | https://youtu.be/AefvUFs3KSE | link layer;mac;ethernet;طبقة الربط
 6.1.1 | 6 | 6.1 | الشبكات اللاسلكية | Wireless Networks | https://youtu.be/6Gw4DQ7cJOo | wireless;wifi;لاسلكي
-6.3.1 | 6 | 6.3 | الشبكات الخلوية | Cellular Networks |  | cellular;5g;lte;خلوي
+6.3.1 | 6 | 6.3 | الشبكات الخلوية | Cellular Networks | https://youtu.be/5qaeg-wyHM8 | cellular;5g;lte;خلوي
 6.4.1 | 6 | 6.4 | التنقل وإدارة الحركة | Mobility Management | https://youtu.be/69A-MF08X7s | mobility;handoff;تنقل
 3.6.1 | 3 | 3.6 | التحكم بالازدحام في TCP | TCP Congestion Control | https://youtu.be/5qaeg-wyHM8 | congestion;slow start;aimd;ازدحام;3.6

@@ -77,7 +77,7 @@ class VideoPlayerBox extends StatefulWidget {
   State<VideoPlayerBox> createState() => _VideoPlayerBoxState();
 }
 
-class _VideoPlayerBoxState extends State<VideoPlayerBox> {
+class _VideoPlayerBoxState extends State<VideoPlayerBox> with AutomaticKeepAliveClientMixin {
   Player? _player;
   VideoController? _video;
   StreamSubscription<Duration>? _posSub;
@@ -122,7 +122,7 @@ class _VideoPlayerBoxState extends State<VideoPlayerBox> {
       final player = Player();
       final video = VideoController(
         player,
-        configuration: VideoControllerConfiguration(enableHardwareAcceleration: !Platform.isLinux),
+        configuration: const VideoControllerConfiguration(enableHardwareAcceleration: false),
       );
       _player = player;
       _video = video;
@@ -206,7 +206,11 @@ class _VideoPlayerBoxState extends State<VideoPlayerBox> {
   }
 
   @override
+  bool get wantKeepAlive => true;
+
+  @override
   Widget build(BuildContext context) {
+    super.build(context);
     final video = _video;
     return Container(
       color: Colors.black,
